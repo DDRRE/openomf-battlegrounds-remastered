@@ -65,6 +65,7 @@ void net_admin_login(World &w, const std::string &password);
 // A network session's managers join on this machine's side (`s` is the session they belong to).
 void net_managers_begin(World &w, NetRole role, SessionState *s);
 void net_managers_end(World &w);
+void state_fighter_owned(World &w, const GameObject *fighter, int slot);
 NetRole net_role(World &w);
 NetCounters &net_counters(World &w);
 

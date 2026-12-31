@@ -30,7 +30,7 @@ struct Packer {
 	std::vector<uint8_t> data;
 	size_t pos = 0;
 	// DE_CLocalExecutorPacker: references as the object's handle, repacked when recorded.
-	bool local = false;
+	bool local = false, recording = false;
 	std::vector<std::pair<size_t, uint32_t>> refs;
 	void raw(const void *p, size_t n) { data.insert(data.end(), (const uint8_t *)p, (const uint8_t *)p + n); }
 	void u8(uint8_t v) { raw(&v, 1); }
@@ -108,6 +108,9 @@ constexpr size_t kLocalRef = 7;  // v1 chunk, size 5, kind 3, u32 handle
 struct StateManager {
 	GameObject *owner = nullptr;
 	std::string id;
+	// Local captures can have two identical fighters.
+	std::string replay_id;
+	const std::string &record_key() const { return replay_id.empty() ? id : replay_id; }
 	StateRecord *record = nullptr;
 	bool replay = false;       // +0x78
 	uint32_t applied = ~0u;    // +0x80
@@ -358,6 +361,70 @@ std::string build_id(World &w, GameObject &o) {
 	return {};
 }
 
+// Two players can choose an identical pilot and HAR. Their stock names,
+// GUIDs, and component GUIDs then coincide. Joining order, client ID,
+// local handles and spawn timestamps differ between machines. The session
+// slot survives out-of-order creation and input-device replacement.
+const GameObject *fighter_ancestor(const GameObject *o) {
+	for (unsigned n=0; o && n<128; ++n) {
+		if (o->fighter) return o;
+		o = o->component_owner && o->component_owner != o ? o->component_owner : o->parent;
+	}
+	return nullptr;
+}
+int owning_fighter_slot(World &w, const GameObject &o) {
+	auto *owner = fighter_ancestor(&o);
+	if (owner) {
+		for (const auto &s : w.sessions) {
+			if (s->ended) continue;
+			for (const auto &slot : s->slots)
+				if (slot->creature == owner) return slot->index;
+		}
+	}
+	return -1;
+}
+
+constexpr const char *kReplaySlotPrefix = "OpenBG/ReplayFighterSlot/";
+void unjoin(World &w, StateManager &sm);
+
+void bind_record(World &w, StateManager &sm, int slot) {
+	auto &R = rw(w);
+	auto &rec = R.record;
+	if (!rec) return;
+	auto &o = *sm.owner;
+	if (rec->slot_scoped && !sm.id.empty() && fighter_ancestor(&o)) {
+		// A dependent manager may join before OwnCreature assigns its
+		// fighter. Bind it once the stable slot is available.
+		if (slot<0) return;
+		sm.replay_id = kReplaySlotPrefix + std::to_string(slot) + '\0' + sm.id;
+	}
+	auto *record = rec->find(sm.record_key());
+	// Legacy network recordings can include AppendCreatureID's suffix.
+	if (!record && !rec->recording && !rec->slot_scoped && !rec->online && R.appended.count(o.handle)) {
+		R.with_appended = true;
+		std::string alt = build_id(w, o);
+		R.with_appended = false;
+		if (StateRecord *r = rec->find(alt)) record = r, sm.id = alt, rec->online = true;
+	}
+	if (!record && rec->recording) {
+		record = rec->managers.emplace_back(std::make_unique<StateRecord>()).get();
+		record->id = sm.record_key();
+	}
+	if (record == sm.record) return;
+	unjoin(w, sm);
+	sm.record = record;
+	sm.replay = record && !rec->recording;
+	if (!record) return;
+	R.joined[record].push_back(o.handle);
+	if (sm.replay && rec->shared_clock_begin && !record->rebased && !o.is("Actor\\Creature")) {
+		for (auto &st : record->states)
+			st.first = st.first > rec->shared_clock_begin ? st.first - rec->shared_clock_begin : 0;
+		record->rebased = true;
+	}
+	if (!sm.replay_id.empty() && getenv("OPENBG_DEBUG_REPLAY"))
+		fprintf(stderr, "[replay-slot] frame %u slot %d %s %s\n", w.frame(),slot,o.name.c_str(),sm.replay ? "read" : "write");
+}
+
 StateManager *manager_of(World &w, const GameObject *o) {
 	if (!o) return nullptr;
 	auto &m = rw(w).managers;
@@ -398,26 +465,10 @@ StateManager &join(World &w, GameObject &o) {
 		sm.urgency = flags.urgency, sm.preload = flags.preload;
 		if (R.net == NetRole::Server) sm.server_id = ++R.next_id;
 	}
-	// An empty ID matches the first empty-ID record, so all such managers share one.
-	if (auto &rec = R.record; rec && flags.record) {
-		sm.record = rec->find(sm.id);
-		// A recording of a network match names its managers with AppendCreatureID's part.
-		if (!sm.record && !rec->recording && !rec->online && R.appended.count(o.handle)) {
-			R.with_appended = true;
-			std::string alt = build_id(w, o);
-			R.with_appended = false;
-			if (StateRecord *r = rec->find(alt)) sm.record = r, sm.id = alt, rec->online = true;
-		}
-		if (!sm.record && rec->recording) {
-			sm.record = rec->managers.emplace_back(std::make_unique<StateRecord>()).get();
-			sm.record->id = sm.id;
-		}
-		sm.replay = sm.record && !rec->recording;
-		if (sm.record) R.joined[sm.record].push_back(o.handle);
-		if (sm.replay && rec->shared_clock_begin && !sm.record->rebased && !o.is("Actor\\Creature")) {
-			for (auto &st : sm.record->states) st.first = st.first > rec->shared_clock_begin ? st.first - rec->shared_clock_begin : 0;
-			sm.record->rebased = true;
-		}
+	// Legacy objects with empty IDs still share the original record.
+	if (R.record && flags.record) {
+		const int slot = R.record->slot_scoped ? owning_fighter_slot(w, o) : -1;
+		bind_record(w, sm, slot);
 	}
 	if (getenv("OPENBG_DEBUG_REPLAY")) {
 		std::string shown;
@@ -461,8 +512,9 @@ void add_element(World &w, Packer &p, uint32_t handle) {
 	Packer c;
 	c.u8(!o ? 2 : best ? 1 : 0);
 	if (best) {
-		c.u32(uint32_t(best->id.size()));
-		c.raw(best->id.data(), best->id.size());
+		const auto &key = p.recording ? best->record_key() : best->id;
+		c.u32(uint32_t(key.size()));
+		c.raw(key.data(), key.size());
 	}
 	p.u8(1);
 	p.u8(uint8_t(c.data.size()));
@@ -484,8 +536,10 @@ uint32_t extract_element(World &w, Packer &p) {
 		auto b = p.rbytes();
 		std::string id(b.begin(), b.end());
 		uint64_t newest = 0;
+		const auto &replay = rw(w).record;
 		for (auto &[h, sm] : rw(w).managers) {
-			if (sm.connected && sm.id == id && w.object(h) == sm.owner && sm.joined > newest) newest = sm.joined, found = h;
+			const auto &key = replay && !replay->recording && replay->slot_scoped ? sm.record_key() : sm.id;
+			if (sm.connected && key == id && w.object(h) == sm.owner && sm.joined > newest) newest = sm.joined, found = h;
 		}
 	}
 	p.pos = end;
@@ -971,8 +1025,9 @@ void unpack_state(World &w, Packer &p, GameObject &o, uint32_t t) {
 
 // DE_CCreature::RepackState (Creature 0x15015380): the bytes as they are, references as the newest
 // manager ID of their object now, a fighter's physics through RepackState.
-std::vector<uint8_t> repack_state(World &w, const LocalState &ls, bool got_hit) {
+std::vector<uint8_t> repack_state(World &w, const LocalState &ls, bool got_hit, bool recording = false) {
 	Packer out, src;
+	out.recording = recording;
 	src.data = ls.bytes;
 	size_t pos = 0;
 	auto copy_to = [&](size_t end) {
@@ -1009,7 +1064,7 @@ void record_state(World &w, StateRecord &rec, const LocalState &ls) {
 		w.log.push_back("Object is dead while a state is still being recorded.");
 		return;
 	}
-	rec.states.emplace_back(ls.time, repack_state(w, ls, first->owner->fighter && first->got_hit));
+	rec.states.emplace_back(ls.time, repack_state(w, ls, first->owner->fighter && first->got_hit, true));
 }
 
 // DE_CStateManager::CleanOldStates (Core 0x701b1c90): all of them, or those older than the
@@ -1114,6 +1169,7 @@ void read_contents(SessionRecord &r, const std::vector<uint8_t> &data, bool stat
 			auto &m = *r.managers.emplace_back(std::make_unique<StateRecord>());
 			auto id = c.block();
 			m.id.assign(id.begin(), id.end());
+			if (m.id.starts_with(kReplaySlotPrefix)) r.slot_scoped = true;
 			int32_t k = c.i32();
 			for (int32_t j = 0; j < k; ++j) {
 				uint32_t t = c.u32();
@@ -1495,6 +1551,7 @@ void replay_session_begun(World &w, SessionState &s) {
 	if (!recordable(d)) return;
 	auto rec = std::make_shared<SessionRecord>();
 	rec->recording = true;
+	rec->slot_scoped = R.net == NetRole::None;
 	rec->master = d.info().guid;
 	rec->modifiers = s.attached_guids;
 	R.record = rec;
@@ -2066,6 +2123,20 @@ void net_fixups(World &w) {
 
 }  // namespace
 
+// Stats can register during construction, before OwnCreature puts the
+// fighter in its slot. Give those managers the same scope before the
+// first recorded state. Later children get scoped at join().
+void state_fighter_owned(World &w, const GameObject *fighter, int slot) {
+	if (!fighter || !fighter->fighter) return;
+	auto &R = rw(w);
+	const bool recording = R.record && R.record->slot_scoped;
+	if (!recording) return;
+	for (auto &[handle,sm] : R.managers) {
+		if (!sm.connected || w.object(handle)!=sm.owner || fighter_ancestor(sm.owner)!=fighter) continue;
+		if (manager_flags(*sm.owner).record) bind_record(w,sm,slot);
+	}
+}
+
 void net_managers_begin(World &w, NetRole role, SessionState *s) {
 	auto &R = rw(w);
 	R.net = role;
@@ -2476,6 +2547,13 @@ bool replay_driven(World &w, const GameObject *o) {
 		if (sm) return sm->replay;
 	}
 	return false;
+}
+
+bool replay_owns_contacts(World &w, const GameObject *fighter) {
+	auto &rec = rw(w).record;
+	if (!rec || rec->recording || !rec->slot_scoped) return false;
+	auto *sm = manager_of(w, fighter);
+	return sm && sm->replay && !sm->replay_id.empty();
 }
 
 bool replaying(World &w) {
