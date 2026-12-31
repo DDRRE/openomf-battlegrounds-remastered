@@ -21,6 +21,9 @@
 
 #include "de/sound.h"
 #include "music_player.h"
+#ifdef OPENBG_AUDIO_EXTENSIONS
+#include "audio_extension.h"
+#endif
 #include "game/runtime.h"
 
 namespace audio {
@@ -33,6 +36,9 @@ public:
 	void open_offline(int rate);
 	void pump(int frames);
 	void toggle_effect() {
+#ifdef OPENBG_AUDIO_EXTENSIONS
+		effect_.toggle();
+#endif
 	}
 	~Mixer();
 	std::string debug_counts();  // OPENBG_DEBUG_MEMORY
@@ -63,6 +69,10 @@ private:
 		bool on_camera = false;  // parented to the camera at (0, 0, -10000)
 		float hotspot = 0, falloff = 0, volume = 1;
 		float rate = 1, due = 99999.0f;
+#ifdef OPENBG_AUDIO_EXTENSIONS
+		OpenBGAudioPlan plan{};
+		bool send = false;
+#endif
 	};
 	// DE_CDirectXSpeakerElement: a speaker property of an affector in the scene.
 	struct Element {
@@ -127,6 +137,9 @@ private:
 	double carry_ = 0;  // update_speakers' own advance
 	std::map<std::pair<const de::ObjectsFile *, uint32_t>, std::unique_ptr<de::Sound>> cache_;
 	std::unique_ptr<MusicPlayer> music_;
+#ifdef OPENBG_AUDIO_EXTENSIONS
+	Extension effect_;
+#endif
 	float sfx_volume_ = 1.0f;  // DE_CSpeaker::GlobalSFXVolume (the registry default)
 	bool software_3d = true;  // dsound's software 3D pan, or none (no hardware 3D buffers)
 	FILE *record_ = nullptr;  // OPENBG_RECORD_AUDIO: raw f32 interleaved output in the effective layout

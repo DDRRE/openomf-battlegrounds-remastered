@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(openbg LANGUAGES C CXX)
+option(OPENBG_AUDIO_EXTENSIONS "Allow an explicitly selected audio plug-in" OFF)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -302,6 +303,13 @@ target_link_libraries(openbg-net PRIVATE game dmusic ${OPENBG_SDL_LIBS} OpenGL::
 add_executable(openbg app/frontend.cpp app/game_view.cpp app/scene_lights.cpp
 	app/shadows.cpp app/render.cpp app/overlay.cpp app/particles_gl.cpp app/audio.cpp app/music_player.cpp app/glow.cpp)
 target_link_libraries(openbg PRIVATE game dmusic ${OPENBG_SDL_LIBS} OpenGL::GL ZLIB::ZLIB)
+if(OPENBG_AUDIO_EXTENSIONS)
+	foreach(player openbg openbg-fight)
+		target_compile_definitions(${player} PRIVATE OPENBG_AUDIO_EXTENSIONS=1)
+		target_sources(${player} PRIVATE app/audio_extension.cpp)
+		target_link_libraries(${player} PRIVATE ${CMAKE_DL_LIBS})
+	endforeach()
+endif()
 # The content editor (openbg-editor): Dear ImGui's docking branch (MIT, v1.93.1) on SDL2 + OpenGL 4.1, with
 # Inter, JetBrains Mono (SIL OFL 1.1) and Lucide icons (ISC) from third_party/fonts built in.
 include(FetchContent)

@@ -1,5 +1,6 @@
 #include "audio.h"
-#include "pan71.h"
+#include "openbg_audio_v1.h"
+#include "openbg_surround_v1.h"
 #include <cstring>
 
 #include <algorithm>
@@ -69,6 +70,9 @@ bool Mixer::open(bool output) {
 	output_gain_=output_gain(channels_);
 	if(channels_==8) program_=std::make_unique<float[]>(block_*2);
 	if(std::getenv("OPENBG_AUDIO_LOG")) fprintf(stderr,"[audio] device requested %d obtained %d rate %d\n",requested_channels(),channels_,rate_);
+#ifdef OPENBG_AUDIO_EXTENSIONS
+	if (output_) effect_.open(rate_,channels_);
+#endif
 	if (const char *rec = getenv("OPENBG_RECORD_AUDIO")) record_ = fopen(rec, "wb");
 	if (!getenv("OPENBG_NO_MUSIC")) {
 		music_ = std::make_unique<MusicPlayer>(rate_);
@@ -85,6 +89,9 @@ void Mixer::open_offline(int rate) {
 	output_gain_=output_gain(channels_);
 	if(channels_==8) program_=std::make_unique<float[]>(block_*2);
 	if(std::getenv("OPENBG_AUDIO_LOG")) fprintf(stderr,"[audio] offline requested %d obtained %d rate %d\n",requested_channels(),channels_,rate_);
+#ifdef OPENBG_AUDIO_EXTENSIONS
+	effect_.open(rate_,channels_);
+#endif
 	if (const char *rec = getenv("OPENBG_RECORD_AUDIO")) record_ = fopen(rec, "wb");
 	if (!getenv("OPENBG_NO_MUSIC")) {
 		music_ = std::make_unique<MusicPlayer>(rate_);
@@ -141,6 +148,9 @@ void Mixer::mix_voice(Voice &v, float *out, int frames,float *spatial) {
 			};
 			float l = hermite(0);
 			float r = s.channels > 1 ? hermite(1) : l;
+#ifdef OPENBG_AUDIO_EXTENSIONS
+			if (v.send) effect_.mono[i]=l;
+#endif
 			if(spatial && v.positional71 && s.channels==1 && !v.on_camera) {
 				for(int c=0;c<8;++c) spatial[8*i+c]+=l*v.gain71[c];
 			} else {
@@ -150,6 +160,9 @@ void Mixer::mix_voice(Voice &v, float *out, int frames,float *spatial) {
 			v.pos += v.step;
 			if (v.loop && v.pos >= end) v.pos -= end;
 		}
+#ifdef OPENBG_AUDIO_EXTENSIONS
+		if (v.send) effect_.voice(v.plan,i,v.left,v.right);
+#endif
 	}
 	if (!v.loop && v.pos >= end) v.playing = false;
 }
@@ -164,6 +177,10 @@ void Mixer::advance(int frames) {
 
 void Mixer::mix(float *out, int frames) {
 	bool bounded=channels_==8;
+#ifdef OPENBG_AUDIO_EXTENSIONS
+	static_assert(block_==Extension::kBlock);
+	bounded=bounded || effect_.active();
+#endif
 	if (bounded && frames>block_) {
 		while (frames>0) {
 			const int block=std::min(frames,block_);
@@ -184,6 +201,9 @@ void Mixer::mix(float *out, int frames) {
 		if (e.buffer) mix_voice(e.voice, program, frames, spatial);
 	}
 	voices_.erase(std::remove_if(voices_.begin(), voices_.end(), [](const Voice &v) { return !v.playing; }), voices_.end());
+#ifdef OPENBG_AUDIO_EXTENSIONS
+	effect_.render(out,frames);
+#endif
 	if(spatial) join71(spatial,program,frames);
 	for (int i = 0; i < frames * channels_; ++i) out[i] = std::clamp(out[i], -1.0f, 1.0f);
 	if (output_gain_!=1.f) for (int i=0; i<frames*channels_; ++i) out[i]*=output_gain_;
@@ -603,6 +623,10 @@ void Mixer::play_requests(game::World &world, const de::Transform &listener) {
 		v.step = step_for(*s, std::max(0.05f, freq), rate_);
 		v.left = v.right = 0;
 		update(v, listener, 0);
+#ifdef OPENBG_AUDIO_EXTENSIONS
+		if (r.positional && software_3d && effect_.active())
+			v.send=effect_.prepare(world,listener,ref,r.noise->name.c_str(),*s,v.at,v.step,v.left,v.right,v.plan);
+#endif
 		started.push_back(v);
 	}
 	std::lock_guard<std::mutex> g(lock_);
