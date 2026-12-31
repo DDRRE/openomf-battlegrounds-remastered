@@ -1277,6 +1277,14 @@ public:
 		auto *snap = fill_->add<Button>("Snapshot", Button::Push);
 		snap->scale(0.9f, 0.7f, 1, 1);
 		snap->bound = &snapshot_;
+		if (app.replay_review) {
+			for (int i=0; i<int(review_.size()); ++i) {
+				auto *button = fill_->add<Button>(i<3 ? "Pin " + std::to_string(i+1) : "Review", Button::Push);
+				button->scale(.40f+i*.15f,.35f,.54f+i*.15f,.64f);
+				button->on_click = [&app,i] { app.replay_review(i); };
+				review_[size_t(i)] = button;
+			}
+		}
 		last_ = app.world.system_ms();
 	}
 	// ObjUpdate.
@@ -1352,6 +1360,7 @@ public:
 		} else {
 			w.time_scale = speed;
 		}
+		for (Button *button : review_) if (button) button->disabled = run;
 		last_slider_ = slider_;
 		last_paused_ = paused_;
 		prev_dt_ = dt;
@@ -1359,6 +1368,7 @@ public:
 
 private:
 	Ctl *fill_ = nullptr;
+	std::array<Button *,4> review_{};
 	int paused_ = 1, last_paused_ = 1;  // +0x130 (paused at first), +0x134
 	int step_ = 0, ff_ = 0, rewind_ = 0, snapshot_ = 0;
 	float slider_ = 0, last_slider_ = 0, hide_ = 0, prev_dt_ = 0;
@@ -3292,6 +3302,7 @@ void AppManager::text(const std::string &t) {
 }
 
 void AppManager::key(int sym, int scancode) {
+	if (replay_review_key && replay_review_key(sym)) return;
 	last_scancode = scancode;
 	world.last_key_press_ms = world.system_ms();
 	// The impulses go first: the robot's pulse reaches its targets before the page's queued click.

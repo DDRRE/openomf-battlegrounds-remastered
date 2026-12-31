@@ -263,6 +263,8 @@ public:
 	bool vcr_input(Vcr action);
 	// TakeScreenShot: the app saves the next drawn frame.
 	bool snapshot_requested = false;
+	std::function<void(int)> replay_review;
+	std::function<bool(int)> replay_review_key;
 	// DE_CSessionRecord::Replay: play the recording saved at `path`.
 	std::function<bool(const std::string &path)> launch_replay;
 	// Join Game's Join: connect to a server ("host:port"); false with `error` set.
