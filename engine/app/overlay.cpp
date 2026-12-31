@@ -1,4 +1,5 @@
 #include "overlay.h"
+#include "projected_markers.h"
 
 #include <algorithm>
 #include <cmath>
@@ -262,7 +263,7 @@ void OverlayRenderer::draw_world(const game::World &world, const float *vp) {
 	glDepthMask(GL_TRUE);
 }
 
-void OverlayRenderer::draw(const game::World &world, int width, int height) {
+void OverlayRenderer::draw(const game::World &world, int width, int height, const ProjectedMarkers *markers) {
 	if (!prog_) return;
 	aspect_ = float(width) / float(std::max(1, height));
 	glDisable(GL_DEPTH_TEST);
@@ -286,7 +287,13 @@ void OverlayRenderer::draw(const game::World &world, int width, int height) {
 	auto mode = [&](int m) { glUniform1i(glGetUniformLocation(prog_, "mode"), m); };
 	const bool wide = int64_t(width) * 3 > int64_t(height) * 4;
 	wide_k_ = wide ? 4.0f * float(height) / (3.0f * float(width)) : 1.0f;
+	game::World::Primitive moved;
 	for (auto *t : order) {
+		if (markers && t->follows_view) {
+			moved=*t;
+			if (!markers->place(moved,wide_k_,order)) continue;
+			t=&moved;
+		}
 		wide_ = wide && !game::World::full_width(*t);
 		wide_anchor_ = wide_ ? game::World::screen_anchor(*t) : 0.0f;
 		if (t->modulate) glBlendFunc(GL_DST_COLOR, GL_ZERO);

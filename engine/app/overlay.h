@@ -13,6 +13,7 @@
 #include "gl_util.h"
 
 namespace render {
+class ProjectedMarkers;
 
 class OverlayRenderer {
 public:
@@ -20,7 +21,7 @@ public:
 	// Draws the primitives of every screen-space mesh and every text primitive (positions are
 	// fractions of the screen, y up; text heights are fractions of the screen height), those
 	// whose actor is renderable.
-	void draw(const game::World &world, int width, int height);
+	void draw(const game::World &world, int width, int height, const ProjectedMarkers *markers = nullptr);
 	// Draws the quads of every other mesh in the scene (`vp` the view-projection) in the local
 	// frame of the mesh's actor, depth-tested unless the primitive is an overlay.
 	void draw_world(const game::World &world, const float *vp);

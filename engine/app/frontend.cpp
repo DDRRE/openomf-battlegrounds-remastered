@@ -22,6 +22,13 @@
 // MOUSE="x,y@frame;down@frame;up@frame;key@frame;esc@frame;char c@frame;wheel n@frame;..." scripts the mouse (and Enter, Esc, a character key, the wheel) in screenshot runs (x, y fractions
 // of the window, y down); SHOTS="40,80" also writes <out>-<frame>.png.
 #include <SDL.h>
+#include "gamepad.h"
+#include "pad_driver.h"
+#include "pad_capture.h"
+#include "play_controls.h"
+#include "desktop_capture.h"
+#include "pad_menu.h"
+#include "pad_stick_moves.h"
 #include <cstdlib>
 
 #include <algorithm>
@@ -859,6 +866,7 @@ int main(int argc, char **argv) {
 			return 0;
 		}
 
+		pad::select_driver();
 		SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO);
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
@@ -933,11 +941,30 @@ int main(int argc, char **argv) {
 		de::Transform listener;
 		listener.t = {0.5f, 0.5f / aspect, cam_d};
 
+		pad::Capture capture_pad(shot!=nullptr);
+		pad::Capture capture_two(shot!=nullptr,"OPENBG_PAD2_CAPTURE");
+		play::Capture desktop_capture(shot!=nullptr);
+		bool scripted_input=capture_pad.enabled() || capture_two.enabled() || desktop_capture.enabled();
+		pad::Gamepad controller(!shot || scripted_input,shot ? &pad::Capture::only_virtual : nullptr);
+		play::Controls desk(!shot || scripted_input);
+		auto fighting=[&] {
+			return !app.current && !app.next && app.notifications.empty() && world.session && !world.relative_mouse;
+		};
+		capture_pad.attach();
+		pad::Menu pad_menu;
+		pad::StickMoves stick_moves;
+		view.glance.start();
+		const auto &game_view=view;
+		pad_menu.connect_glance(view.glance.mode);
 		bool running = true, ui_begun = false;
+		bool mouse_hidden_for_pad = false;
 		double accum = 0;
 		Uint64 last = SDL_GetPerformanceCounter(), last_render = last;
 		for (int fr = 0; running;) {
 			SDL_Event e;
+			capture_pad.step(fr);
+			capture_two.step(fr);
+			desktop_capture.step(fr);
 			while (SDL_PollEvent(&e)) {
 				if (app.change_window && (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) && app::fullscreen_shortcut(e.key)) {
 					if (e.type == SDL_KEYDOWN && !e.key.repeat) {
@@ -947,23 +974,65 @@ int main(int argc, char **argv) {
 					}
 					continue;
 				}
+				if (view.glance.key(e)) continue;
+				// A page can open a settings dialog after the previous pad tick,
+				// or via a click in this pump. Reserve the current owner before
+				// accepting another controller's Start. Detach clears the lock.
+				{
+					if (controller.connected() && app.current && app.current->gui &&
+					    app.current->gui->directional_dialog()) controller.lock_editor(true);
+					controller.event(e);
+				}
+				bool controls_hit=false;
+				if (e.type==SDL_MOUSEBUTTONDOWN && e.button.button==SDL_BUTTON_LEFT && pad_menu.visible(app)) {
+					int ww=0,wh=0,dw=0,dh=0;
+					SDL_GetWindowSize(win,&ww,&wh);
+					SDL_GL_GetDrawableSize(win,&dw,&dh);
+					float mx=(e.button.x*float(dw)/std::max(1,ww)-vpt.x)/std::max(1,vpt.w);
+					float my=(e.button.y*float(dh)/std::max(1,wh)-(dh-vpt.y-vpt.h))/std::max(1,vpt.h);
+					controls_hit=mx>=.015f && mx<.405f && my>=.02f && my<.08f;
+				}
+				bool panel=pad_menu.editing();
+				if (desk.route(e,controller,fighting(),controls_hit,panel,[&] {
+					bool opened=pad_menu.open_settings(controller,app);
+					if (opened) fprintf(stderr,"[input] opened Controls using %s\n",controls_hit?"the pointer":"the keyboard");
+					return opened;
+				})) continue;
+				if (pad_menu.event(e)) continue;
+				if (app.current && app.current->gui && app.current->gui->directional_dialog()) {
+					auto &gui = *app.current->gui;
+					if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
+					    e.window.event == SDL_WINDOWEVENT_MINIMIZED)) gui.key(SDLK_ESCAPE);
+					if (e.type == SDL_KEYDOWN && app.notifications.empty()) {
+						const auto sym = e.key.keysym.sym;
+						if (!e.key.repeat || sym == SDLK_UP || sym == SDLK_DOWN ||
+						    sym == SDLK_LEFT || sym == SDLK_RIGHT) gui.key(sym);
+						continue;
+					}
+				}
 				if (e.type == SDL_QUIT) {
 					// The window was closed (its close button, Alt+F4, or Windows asked): say so, so a quit
 					// is not taken for a crash.
 					fprintf(stderr, "[exit] the window was closed (frame %d)\n", fr);
 					running = false;
 				}
-				if (e.type == SDL_MOUSEMOTION) {
+				bool position_click = app.current && pad_menu.position_click();
+				if (e.type == SDL_MOUSEMOTION || position_click) {
 					int ww, wh, dw, dh;
 					SDL_GetWindowSize(win, &ww, &wh);
 					SDL_GL_GetDrawableSize(win, &dw, &dh);
-					if (ww <= 0 || wh <= 0 || dw <= 0 || dh <= 0 || vpt.w <= 0 || vpt.h <= 0) continue;
-					float px = float(e.motion.x) * float(dw) / float(ww), py = float(e.motion.y) * float(dh) / float(wh);
-					float mx = (px - float(vpt.x)) / float(vpt.w), my = (py - float(dh - vpt.y - vpt.h)) / float(vpt.h);
+					if (ww <= 0 || wh <= 0 || dw <= 0 || dh <= 0) continue;
+					// A resize can precede the click in the same event batch.
+					// Keep positions outside the viewport outside the menu.
+					const auto area = gui_viewport(dw, dh);
+					if (area.w <= 0 || area.h <= 0) continue;
+					float px = float(position_click ? e.button.x : e.motion.x) * float(dw) / float(ww);
+					float py = float(position_click ? e.button.y : e.motion.y) * float(dh) / float(wh);
+					float mx = (px - float(area.x)) / float(area.w), my = (py - float(dh - area.y - area.h)) / float(area.h);
 					app.mouse_move(mx, my);
 					world.mouse_x = mx;
 					world.mouse_y = 1 - my;
-					if (world.relative_mouse) world.mouse_motion[0] += float(e.motion.xrel), world.mouse_motion[1] += float(e.motion.yrel);
+					if (!position_click && world.relative_mouse) world.mouse_motion[0] += float(e.motion.xrel), world.mouse_motion[1] += float(e.motion.yrel);
 				}
 				if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP || e.type == SDL_MOUSEBUTTONDOWN) {
 					SDL_Keymod mods = SDL_GetModState();
@@ -996,6 +1065,7 @@ int main(int argc, char **argv) {
 					else app.set_last();
 				}
 			}
+			desk.after_events(controller);
 			// Screenshot and headless runs neither load nor save the user's registry.
 			if (!shot && !headless && world.registry != saved_registry) {
 				save_registry(world.registry);
@@ -1052,7 +1122,9 @@ int main(int argc, char **argv) {
 			// The user's creature hears the keyboard unless a page is up that disables its input
 			// (DE_CAppManager::IsUIManagerDisableUserCreatureInput).
 			world.input = {};
-			if (!shot && !(app.current && app.current->input_off)) {
+			const bool combat=fighting();
+			desk.tick(frame_ms,combat);
+			if (!shot && !desk.modern() && !desk.controls_locked() && !(app.current && app.current->input_off)) {
 				// The options' key bindings, in AppManager::actions() order.
 				static bool game::Input::*const fields[] = {&game::Input::up, &game::Input::down, &game::Input::left, &game::Input::right,
 				                                             &game::Input::left_punch, &game::Input::right_punch, &game::Input::left_kick,
@@ -1064,6 +1136,29 @@ int main(int argc, char **argv) {
 				}
 			}
 			if (shot && !(app.current && app.current->input_off)) held(world.input, fr);
+			if (!shot || scripted_input) {
+				if (desk.modern() || desk.controls_locked()) desk.apply(world.input);
+				const game::Input desktop=world.input;
+				pad_menu.tick(controller,app,frame_ms);
+				if (!shot && pad_menu.controller_pointer() != mouse_hidden_for_pad) {
+					mouse_hidden_for_pad = pad_menu.controller_pointer();
+					SDL_ShowCursor(mouse_hidden_for_pad ? SDL_DISABLE : SDL_ENABLE);
+				}
+				const bool active_input=combat && fighting() && !pad_menu.editing() && !controller.waiting();
+				const bool evade_stick=view.glance.mode==pad::Glance::Mode::Evade;
+				stick_moves.apply(evade_stick && active_input && !game::replaying(world),view.fighters,
+				                  pad_menu.trial_frame(),controller,frame_ms,desktop,world.input);
+				if (controller.waiting()) world.input={};
+				if (scripted_input && getenv("OPENBG_INPUT_TRACE")) fprintf(stderr,
+				    "[input %d] pad=%d count=%d wait=%d ready=%d menu=%d edit=%d u%d d%d l%d r%d lp%d rp%d lk%d rk%d jump%d evade%d\n",
+				    fr,controller.number(),controller.available(),controller.waiting(),controller.ready(),!!app.current,pad_menu.editing(),
+				    world.input.up,world.input.down,world.input.left,world.input.right,world.input.left_punch,world.input.right_punch,
+				    world.input.left_kick,world.input.right_kick,world.input.jump,world.input.evade);
+				desk.end_frame();
+			}
+			if (capture_pad.enabled() && (world.input.left_punch || world.input.right_punch || world.input.right_kick || world.input.left_kick))
+				fprintf(stderr,"[capture pad] frame %d LP=%d RP=%d LK=%d RK=%d\n",fr,int(world.input.left_punch),
+				        int(world.input.right_punch),int(world.input.left_kick),int(world.input.right_kick));
 			app.update();
 			rules_displayed();
 			PERF_ZONE("frame.all_cpu");
@@ -1072,6 +1167,8 @@ int main(int argc, char **argv) {
 				world.tick_gui(1, picker->scene_paused ? 0 : frame_ms);
 				picker->scene_paused = false;
 			}
+			// Only the local game waits for input ownership. Remote sessions keep advancing.
+			app.waiting_for_local_input = controller.waiting() && netgame.state() == game::NetGame::State::Idle;
 			world.autopaused = app.autopaused();
 			// Process accepted local changes in order on the unscaled input clock.
 			const bool local_input = !world.autopaused && !app.current && !app.next && app.notifications.empty() &&
@@ -1140,6 +1237,8 @@ int main(int argc, char **argv) {
 			                           (app.next && app.next->name == "Rules");
 			const bool loading_gutters = vpt.wide && loading_rules;
 			view.loading_gutters = loading_gutters;
+			const bool can_view=game_shown && combat && fighting() && !pad_menu.editing() && !controller.waiting();
+			view.glance.sample(can_view ? pad_menu.look() : pad::Look{},frame_ms,controller.owner_epoch());
 			if (game_shown) {
 				render::g_capture = world.capturing();
 				{ PERF_ZONE("frame.view_draw"); view.draw(dw, dh, fr, shot != nullptr); }
@@ -1337,7 +1436,17 @@ int main(int argc, char **argv) {
 				g->paint_over(items);
 				draw_items(items);
 			}
+			if (pad_menu.visible(app)) {
+				std::vector<game::ui::DrawItem> controls;
+				pad_menu.paint(controls, vpt.w, vpt.h);
+				draw_items(controls);
+			}
 			glViewport(0, 0, dw, dh);
+			if (game_shown && fighting() && !desk.diagnostic() && !controller.waiting()) {
+				game_view.glance.draw(overlay,dw,dh);
+			}
+			if (!pad_menu.editing() || controller.waiting() || desk.diagnostic())
+				desk.draw(overlay,controller,world.input,dw,dh,!!app.current);
 			if (vpt.wide) {
 				if (!doors.empty()) {
 					// Fill the full window with the authored 4:3 blades. Composite them
@@ -1400,8 +1509,12 @@ int main(int argc, char **argv) {
 			}
 			SDL_GL_SwapWindow(win);
 		}
+		if (mouse_hidden_for_pad) SDL_ShowCursor(SDL_ENABLE);
 		SDL_GL_DeleteContext(ctx);
 		cursor.reset();
+		capture_two.detach();
+		capture_pad.detach();
+		controller.stop();
 		SDL_DestroyWindow(win);
 		SDL_Quit();
 		if (shot) {
