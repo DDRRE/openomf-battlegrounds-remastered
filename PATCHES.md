@@ -7,6 +7,9 @@ the engine side).
 Two later cumulative installers cover 2.090 → 2.151 and 2.151 → 2.172. The Data archives from
 both builds are supported as inputs to the full `de-tests --all` inventory check. This verifies
 archive decoding and the stock inventory for those builds. Engine parity is tracked separately.
+The pilot editor and Help tests use the same build selection. All three checks keep exact
+counts. The archive and pilot inventories exclude only the user profile file
+`PhoenixRegistry.DEObjects` which a played installation may contain.
 
 To check an existing later installation, run
 `python3 re/scripts/verify_2172.py PATH_TO_GAME` or add `--data-only` for the 65 archives.
