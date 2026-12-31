@@ -492,6 +492,37 @@ void test_landing_probe(game::World &w) {
 	w.destroy(floor_surface);
 }
 
+void local_input_samples() {
+	using game::Input;
+	using Samples = game::LocalInputSamples;
+	Samples samples;
+	Input a, b, neutral, forward;
+	a.left_kick = a.up = true;
+	b.right_kick = true;
+	forward.up = true;
+	auto poll = [&] {
+		std::vector<Samples::State> result;
+		samples.drain([&](auto state) { result.push_back(state); });
+		return result;
+	};
+	samples.submit(forward,true,8,1);
+	samples.submit(neutral,true,8,1);
+	samples.submit(a,true,8,1);
+	samples.submit(b,true,8,1);
+	check(poll() == std::vector{Samples::encode(forward),Samples::encode(neutral),Samples::encode(a),Samples::encode(b)},
+	      "short directions, releases and attacks must keep their order without inventing a chord");
+	check(poll().empty(),"an old presentation sample was replayed");
+	samples.submit(a,true,8,1);
+	samples.submit(neutral,true,80,1);
+	check(poll()==std::vector{Samples::encode(neutral)},"a stall revived a short attack");
+	samples.submit(a,true,8,1);
+	samples.submit(neutral,true,8,2);
+	check(poll().empty(),"a replacement controller inherited an attack");
+	samples.submit(a,true,8,2);
+	samples.submit(neutral,false,8,2);
+	check(poll().empty(),"a paused view kept an attack");
+}
+
 void test_air_attack_guide(game::World &w) {
 	auto *attacker = w.create_child(nullptr, "Air guide attacker", "Actor");
 	auto *victim = w.create_child(nullptr, "Air guide target", "Actor");
@@ -549,6 +580,46 @@ void test_attack_owner_copy(const std::filesystem::path &dir) {
 	check(mem.get<uint32_t>(args) == 0, "a copied attack cannot resolve a destroyed owner");
 }
 
+void test_local_input_clock(const std::filesystem::path &dir) {
+	game::World w(dir);
+	auto session = std::make_shared<game::SessionState>();
+	session->obj = w.create_child(nullptr, "Input clock test", "Session\\Standard");
+	w.sessions.push_back(session);
+	w.session = session;
+	w.scene_genesis(nullptr);
+	auto *fighter = w.create_child(session->obj, "Player", "Actor");
+	fighter->fighter = fighter->user_controlled = true;
+	auto *pad = w.create_child(fighter, "Player input", "CreatureController\\JoystickInputManager");
+	pad->input_device = 0;
+	w.enter_scene(session->obj);
+	w.scene_genesis(session->obj);
+	w.scene_clock(session->obj).scale = 1.55;
+
+	w.input.left_kick = true;
+	w.buffer_local_input(true, 16, 1);
+	w.pass_scene(nullptr, 16);
+	w.pass_scene(session->obj, 16);
+	const auto press = w.input_ticks();
+	game::InputSequence kick{{4, 4, 0x100, 0, 0, 15, 0}};
+	check(press == 1 && w.verify(kick), "buffered solo input is sampled on the root clock");
+	for (unsigned i = 0; i < 15; ++i) {
+		w.buffer_local_input(true, 16, 1);
+		w.pass_scene(nullptr, 16);
+		w.pass_scene(session->obj, 16);
+	}
+	check(w.input_ticks() - press == 15 && w.verify(kick),
+	      "Turbo fighter ticks do not expire the retail input window early");
+	w.buffer_local_input(true, 16, 1);
+	w.pass_scene(nullptr, 16);
+	w.pass_scene(session->obj, 16);
+	check(!w.verify(kick), "the kick expires on the next unscaled input tick");
+	const auto before = w.input_ticks();
+	w.buffer_local_input(false, 32, 1);
+	w.pass_scene(nullptr, 32);
+	w.pass_scene(session->obj, 32);
+	check(w.input_ticks() - before == 3, "unbuffered manager keeps the existing session clock");
+}
+
 }  // namespace
 
 int main() {
@@ -578,8 +649,10 @@ int main() {
 	{
 		game::World w(dir);
 		test_popup(w);
+		local_input_samples();
 		test_air_attack_guide(w);
 		test_attack_owner_copy(dir);
+		test_local_input_clock(dir);
 	}
 	printf("%s (%d failures)\n", failures ? "FAIL" : "OK", failures);
 	return failures != 0;
