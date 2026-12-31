@@ -45,6 +45,7 @@
 #include "render.h"
 #include "glow.h"
 #include "game_view.h"
+#include "window_mode.h"
 #include "gl_window.h"
 #include "game_cursor.h"
 #include "window_icon.h"
@@ -863,6 +864,11 @@ int main(int argc, char **argv) {
 		while (running) {
 			SDL_Event e;
 			while (SDL_PollEvent(&e)) {
+				if (!shot && (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) && app::fullscreen_shortcut(e.key)) {
+					if (e.type == SDL_KEYDOWN && !e.key.repeat && !app::set_borderless(win, !app::borderless(win)))
+						fprintf(stderr, "Display mode change failed: %s\n", SDL_GetError());
+					continue;
+				}
 				if (e.type == SDL_QUIT || (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE)) running = false;
 				if (e.type == SDL_MOUSEBUTTONDOWN) dragging = true;
 				if (e.type == SDL_MOUSEBUTTONUP) dragging = false;

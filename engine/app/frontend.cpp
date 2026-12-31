@@ -53,6 +53,7 @@
 #include "audio.h"
 #include "game_view.h"
 #include "frame_pacing.h"
+#include "window_mode.h"
 #include "gl_util.h"
 #include "gl_window.h"
 #include "game_cursor.h"
@@ -874,9 +875,9 @@ int main(int argc, char **argv) {
 			if (std::find(app.resolutions.begin(), app.resolutions.end(), r) == app.resolutions.end()) app.resolutions.push_back(r);
 		}
 		std::sort(app.resolutions.begin(), app.resolutions.end());
-		// Preferences\Renderer\Resolution X / Y (the Video panel's; the next start) and Full Screen.
+		// The stored resolution is the window size. Borderless takes the desktop's mode.
 		const int W = shot ? std::max(320, shot_w) : std::max(320, app.render_started.res_x), H = shot ? std::max(240, shot_h) : std::max(240, app.render_started.res_y);
-		bool fullscreen = !shot && app.registry_bool("Preferences\\Renderer\\Full Screen");
+		const bool fullscreen = !shot && app.render_started.borderless;
 		SDL_GLContext ctx = nullptr;
 		SDL_Window *win = glu::create_gl_window("One Must Fall: Battlegrounds", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, W, H,
 		                                        SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE |
@@ -888,6 +889,16 @@ int main(int argc, char **argv) {
 		        (const char *)glGetString(GL_VERSION));
 		app.key_name = [](int sc) { return std::string(SDL_GetScancodeName(SDL_Scancode(sc))); };
 		SDL_StartTextInput();
+		if (!shot) app.change_window = [&](const game::ui::AppManager::RenderOptions &mode) {
+			const bool was_borderless = app::borderless(win);
+			if (!app::set_borderless(win, mode.borderless != 0)) {
+				fprintf(stderr, "Display mode change failed: %s\n", SDL_GetError());
+				return false;
+			}
+			if (!mode.borderless && (was_borderless || mode.res_x != app.render_global.res_x || mode.res_y != app.render_global.res_y))
+				SDL_SetWindowSize(win, std::max(320, mode.res_x), std::max(240, mode.res_y));
+			return true;
+		};
 		game_icon::WindowIcon window_icon;
 		if (!shot) window_icon.set(win, world.data().dir());
 		auto cursor = shot ? app::GameCursor{} : app::activate_game_cursor(world.data().dir());
@@ -928,6 +939,14 @@ int main(int argc, char **argv) {
 		for (int fr = 0; running;) {
 			SDL_Event e;
 			while (SDL_PollEvent(&e)) {
+				if (app.change_window && (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) && app::fullscreen_shortcut(e.key)) {
+					if (e.type == SDL_KEYDOWN && !e.key.repeat) {
+						auto mode = app.render_global;
+						mode.borderless = !app::borderless(win);
+						app.apply_video(mode);
+					}
+					continue;
+				}
 				if (e.type == SDL_QUIT) {
 					// The window was closed (its close button, Alt+F4, or Windows asked): say so, so a quit
 					// is not taken for a crash.
@@ -938,6 +957,7 @@ int main(int argc, char **argv) {
 					int ww, wh, dw, dh;
 					SDL_GetWindowSize(win, &ww, &wh);
 					SDL_GL_GetDrawableSize(win, &dw, &dh);
+					if (ww <= 0 || wh <= 0 || dw <= 0 || dh <= 0 || vpt.w <= 0 || vpt.h <= 0) continue;
 					float px = float(e.motion.x) * float(dw) / float(ww), py = float(e.motion.y) * float(dh) / float(wh);
 					float mx = (px - float(vpt.x)) / float(vpt.w), my = (py - float(dh - vpt.y - vpt.h)) / float(vpt.h);
 					app.mouse_move(mx, my);
