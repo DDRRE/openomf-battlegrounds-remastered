@@ -492,6 +492,63 @@ void test_landing_probe(game::World &w) {
 	w.destroy(floor_surface);
 }
 
+void test_air_attack_guide(game::World &w) {
+	auto *attacker = w.create_child(nullptr, "Air guide attacker", "Actor");
+	auto *victim = w.create_child(nullptr, "Air guide target", "Actor");
+	victim->fighter = true;
+	victim->local.t = {0, 12, 16};
+	victim->momentum = {0, 1.6f, 0};
+	victim->on_floor = false;
+	attacker->last_hit = victim;
+	attacker->on_floor = false;
+	attacker->guide_mode = 1;
+	attacker->guide_frames = 2;
+	attacker->guide_power = 0.1f;
+	attacker->momentum = {0, 0.4f, 0};
+	w.guide(*attacker);
+	check(std::abs(attacker->local.t[1] - 0.78624f) < 1e-5f &&
+	      std::abs(attacker->momentum[1] - 0.431408f) < 1e-5f,
+	      "air guidance moves and lifts the attacker towards the victim");
+	check(attacker->guide_frames == 1 && attacker->gravity == 0.2f && attacker->gravity_recover == 0.1f,
+	      "guiding towards a higher airborne fighter uses the stock gravity recovery");
+	attacker->gravity = 1;
+	victim->on_floor = true;
+	w.guide(*attacker);
+	check(attacker->gravity == 1, "a grounded victim does not trigger the gravity change");
+	w.destroy(attacker);
+	w.destroy(victim);
+}
+
+void test_attack_owner_copy(const std::filesystem::path &dir) {
+	game::World w(dir);
+	vm::ScriptClass cls;
+	cls.code.classes.push_back({"CObject::CAttackInfo", 0});
+	cls.code.intrinsics.push_back({0, "SetOwner(class CActor)"});
+	cls.code.intrinsics.push_back({0, "class CActor Owner()"});
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cls = &cls;
+	method.cm = &compiled;
+	vm::Instance inst;
+	auto &mem = w.memory();
+	vm::Executor exec(mem, w, inst, 4096);
+	exec.start(method);
+	const uint32_t args = mem.alloc(8);
+	const uint32_t attack = w.make_instance("CObject::CAttackInfo", 1);
+	auto *attacker = w.create_child(nullptr, "Attack owner", "Actor");
+	mem.set<uint32_t>(args, attack);
+	mem.set<uint32_t>(args + 4, attacker->handle);
+	w.intrinsic(exec, 0, args);
+	const uint32_t copy = w.new_local_instance(exec, 0, attack);
+	mem.set<uint32_t>(args, copy);
+	w.intrinsic(exec, 1, args);
+	check(mem.get<uint32_t>(args) == attacker->handle, "a by-value attack keeps its owner in the victim's state");
+	w.destroy(attacker);
+	mem.set<uint32_t>(args, copy);
+	w.intrinsic(exec, 1, args);
+	check(mem.get<uint32_t>(args) == 0, "a copied attack cannot resolve a destroyed owner");
+}
+
 }  // namespace
 
 int main() {
@@ -521,6 +578,8 @@ int main() {
 	{
 		game::World w(dir);
 		test_popup(w);
+		test_air_attack_guide(w);
+		test_attack_owner_copy(dir);
 	}
 	printf("%s (%d failures)\n", failures ? "FAIL" : "OK", failures);
 	return failures != 0;
