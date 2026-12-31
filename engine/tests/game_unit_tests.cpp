@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "game/bone_channels.h"
+#include "game/hit_effect_packet.h"
 #include "game/native_math.h"
 
 namespace {
@@ -41,6 +42,30 @@ std::vector<int> walk(int order, int n, int count) {
 }  // namespace
 
 int main() {
+	{
+		using namespace game::hit_effect_packet;
+		const Point reference{100, 20, -60};
+		Effect hit{12.5568f, 1.f, 1, 2, 32, {104, 22, -61}, {-20, 0, 20}, {12.5f, -19.9f, .2f}, 0x14};
+		const std::vector<uint8_t> expected{1, 64, 1, 2, 32, 147, 32, 122, 0, 127, 255, 207, 0, 128, 20, 0, 0, 128, 63};
+		check(encode(hit, reference) == expected, "hit effect: stock compact v1 byte layout and damage scale");
+		const auto decoded = decode(expected, reference);
+		check(decoded && decoded->damage <= hit.damage && hit.damage - decoded->damage < 50.f / 255,
+		      "hit effect: damage quantization stays within one stock step");
+		hit.damage = -1;
+		const auto minimum = encode(hit, reference);
+		hit.damage = 25;
+		const auto halfway = encode(hit, reference);
+		hit.damage = 51;
+		const auto maximum = encode(hit, reference);
+		check(minimum && (*minimum)[1] == 0 && halfway && (*halfway)[1] == 127 && maximum && (*maximum)[1] == 255,
+		      "hit effect: damage clamps to the endpoints and truncates the midpoint");
+		auto earlier = expected;
+		earlier[1] = 129;
+		const auto legacy = decode(earlier, reference);
+		check(legacy && legacy->damage == float(129 * 50.0 / 255) && legacy->type == 32,
+		      "hit effect: existing v1 payload still decodes with the same damage and attack type");
+		check(!decode({}, reference), "hit effect: no state change for an old empty payload");
+	}
 	// RaiseToPower through __ftol.
 	check(game::ftol(std::pow(2.0, 3.0)) == 8, "ftol: 2^3 = 8");
 	check(game::ftol(-2.7) == -2 && game::ftol(2.7) == 2, "ftol truncates towards zero");
