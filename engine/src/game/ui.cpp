@@ -2041,15 +2041,15 @@ void DescriptionSelector::draw(AppManager &app, std::vector<DrawItem> &out) {
 		out.push_back(n);
 		// The photo (0.1..0.65 down, to 0.58 across) in a down frame.
 		if (de::ObjectRef photo = pilot_photo(app.world.data(), d)) {
-			const float frame[4] = {0.55f, 0.75f, 0.9f, 0.8f};
-			DrawItem f;
-			f.x0 = wx0 - 0.003f, f.x1 = wx0 + 0.58f * w + 0.003f, f.y0 = wy0 + 0.1f * h - 0.004f, f.y1 = wy0 + 0.65f * h + 0.004f;
-			std::copy(frame, frame + 4, f.rgba);
-			out.push_back(f);
-			DrawItem im;
-			im.kind = DrawItem::Image;
-			im.x0 = wx0, im.x1 = wx0 + 0.58f * w, im.y0 = wy0 + 0.1f * h, im.y1 = wy0 + 0.65f * h, im.image = photo;
-			out.push_back(im);
+			const float vw = float(app.view_w), vh = float(app.view_h);
+			const float x0 = wx0 * vw, x1 = (wx0 + .58f * w) * vw;
+			const float y0 = (wy0 + .1f * h) * vh, y1 = (wy0 + .65f * h) * vh;
+			const float bx = vw / 400.f, by = vh / 300.f;
+			// The original Standard GUI supplies black with 70% opacity for the down frame.
+			constexpr Rgba matte{0.f, 0.f, 0.f, .7f};
+			Painter paint(out, vw, vh);
+			paint.bevel_filled(x0 - bx, y0 - by, x1 + bx, y1 + by, bx, by, true, matte);
+			paint.image(photo, x0, y0, x1, y1, theme::kHilite);
 		}
 		auto res = passive_references(app.world.data(), d);
 		if (!res.empty()) app.world.global_object(res[0]);
