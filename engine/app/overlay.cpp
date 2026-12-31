@@ -1,6 +1,7 @@
 #include "overlay.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <vector>
 
@@ -472,6 +473,21 @@ void OverlayRenderer::quad4(const float *xy, const float *rgba, int width, int h
 	glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STREAM_DRAW);
 	glDrawArrays(GL_TRIANGLES, 0, 6);
 	end_screen();
+}
+
+void OverlayRenderer::loading_gutters(int width, int height) {
+	const int centre=int(std::lround(double(height)*4/3));
+	if (centre>=width) return;
+	const int edge=(width-centre)/2;
+	const float left=float(edge)/width, right=float(edge+centre)/width;
+	const float blue[8]={0,0,left,0,left,1,0,1};
+	const float red[8]={right,0,1,0,1,1,right,1};
+	const float blue_tint[16]={.10f,.20f,.40f,1, .027f,.05f,.11f,1,
+	                           .01f,.022f,.05f,1, .025f,.064f,.15f,1};
+	const float red_tint[16]={.12f,.037f,.047f,1, .39f,.115f,.12f,1,
+	                          .145f,.035f,.06f,1, .042f,.014f,.024f,1};
+	quad4(blue,blue_tint,width,height);
+	quad4(red,red_tint,width,height);
 }
 
 }  // namespace render
