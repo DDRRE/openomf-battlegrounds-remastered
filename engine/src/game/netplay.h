@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "net/link.h"
+#include "game/loading_links.h"
 
 namespace game {
 
@@ -126,6 +127,9 @@ public:
 		GameObject *creature = nullptr;  // the creature the client of this link controls
 		float ping = 0;                  // round trip, ms
 		uint64_t bytes_sent = 0;
+		// Each recipient has its own urgency schedule. Servicing the first
+		// connection must not spend the other connections' visits.
+		uint32_t class_visit[5]{};
 		// The sender's record per manager (DE_CSignificantStateManager, FINDINGS 405).
 		struct Record {
 			uint64_t serial = 0;         // the newest state it is sending
@@ -149,6 +153,7 @@ public:
 		std::string roster;
 		int preloaded_status = 0;
 		uint32_t authorized_at = 0;
+		LoadingLinks loading;
 		std::vector<uint32_t> id_queue;  // +0xc4: IDs asked for (0x15), named by the next 0x0d
 		uint32_t last_heard = 0;
 	};
@@ -220,7 +225,6 @@ private:
 	NetConfig cfg_;
 	std::deque<Peer> peers_;
 	uint32_t last_lag_ = 0, last_frame_ = 0;
-	uint32_t class_visit_[5] = {0, 0, 0, 0, 0};
 	uint8_t sync_seq_ = 0;
 	int32_t sync_limit_ = 1000;  // the clock's accept limit (+0x64)
 	int reported_ = 0;           // a client's last status report (0x17)

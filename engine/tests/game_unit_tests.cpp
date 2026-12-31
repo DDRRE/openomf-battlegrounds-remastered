@@ -8,6 +8,7 @@
 
 #include "game/bone_channels.h"
 #include "game/native_math.h"
+#include "game/loading_links.h"
 
 namespace {
 
@@ -109,6 +110,28 @@ int main() {
 		check(ch(chest) == 4 && ch(wing_base) == -1, "bones: a name with no channel gets none");
 		thigh->parent = nullptr;
 		check(ch(debris_thigh) == 2, "bones: with no owner left, a copy keeps the channel");
+	}
+	{
+		game::LoadingLinks left, right;
+		const uint32_t start=UINT32_MAX-62;
+		std::string robot("actor\0slot",10), stats=robot+"Stats";
+		check(!left.defer(robot,start), "network: an ordinary absent manager can still be removed");
+		left.begin(start);
+		right.begin(start);
+		left.defer(robot,start);
+		left.defer(robot,start);
+		left.defer(stats,start+1);
+		right.defer(robot,start+2);
+		unsigned n=0;
+		left.resolve(start+3,[&](const auto &) { ++n; return false; });
+		check(n==2, "network: unresolved binary ID requests are coalesced per recipient");
+		left.resolve(start+650,[&](const auto &id) { return id==robot; });
+		left.resolve(start+660,[&](const auto &id) { return id==stats; });
+		check(!left.pending(start+665) && right.pending(start+665), "network: fighter and stats resolve independently across time wrap");
+		left.defer("arena",start+700);
+		left.reset();
+		check(!left.pending(start+710) && !left.defer("arena",start+710), "network: reload discards stale requests");
+		check(!right.pending(start+3000) && !right.defer(robot,start+3001), "network: timeout discards the old request without a delayed delete");
 	}
 	printf(failures ? "%d failure(s)\n" : "all passed\n", failures);
 	return failures ? 1 : 0;

@@ -129,7 +129,10 @@ Fighter &setup_fighter(game::World &world, const de::ObjectRef &robot, bool user
 	fi.file = ff;
 	fi.index = robot.index;
 	if (int k = de::robot_part(*ff, robot.index, "JoystickInputSequenceGroup"); k >= 0) fi.inputs = game::read_input_bank(*ff, ff->objects()[size_t(k)]);
-	if (auto *common = world.data().file("Fighter")) {
+	// Sequence handles of previously spawned fighters point directly at
+	// these immutable map values. Reloading the bank on a late join
+	// would invalidate every earlier handle, including local input.
+	if (auto *common = world.standard_inputs.empty() ? world.data().file("Fighter") : nullptr) {
 		for (auto &o : common->objects()) {
 			if (o.class_path == "JoystickInputSequenceGroup" && o.name == "StandardInputSequenceBank") {
 				world.standard_inputs = game::read_input_bank(*common, o);
