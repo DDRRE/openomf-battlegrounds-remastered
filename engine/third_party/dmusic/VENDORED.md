@@ -66,3 +66,8 @@ Local changes:
 - The renderer preserves fractional ticks between callbacks and resets that fraction
   with the segment clock. Segment duration integrates each interval using the tempo
   in effect before the next change. The engine's music-clock test uses synthetic events.
+- With OPENBG_SRC=studio the synthesizer interpolates instrument samples with a
+  rate-dependent 24-tap filter. It uses a floating-point mix bus and a causal
+  64-tap output converter. This adds 32 frames at 22,050 Hz, about 1.45 ms.
+  The normal Hermite path remains the default. Both paths run the same synthetic
+  segment clock test. No game music or instrument bank is needed for that test.

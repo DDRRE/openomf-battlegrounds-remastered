@@ -185,6 +185,8 @@ add_executable(music-clock-tests tests/music_clock.c)
 target_include_directories(music-clock-tests PRIVATE third_party/dmusic/src)
 target_link_libraries(music-clock-tests PRIVATE dmusic)
 add_test(NAME music-clock COMMAND music-clock-tests)
+add_test(NAME studio-clock COMMAND music-clock-tests)
+set_tests_properties(studio-clock PROPERTIES ENVIRONMENT "OPENBG_SRC=studio")
 add_executable(de-tests tests/de_tests.cpp)
 target_link_libraries(de-tests PRIVATE vm)
 # The transport on localhost, no game data needed.
