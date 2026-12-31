@@ -1565,6 +1565,19 @@ void register_session_natives(World &w) {
 		set_renderer_camera(c.world, c.arg_object(0));
 	});
 	reg("CSession::class CActor Camera()", [S](const NativeContext &c) { c.ret_object(S(c) ? S(c)->camera : nullptr); });
+	// 2.172 Session 0x1100f940 walks this session's slots and returns
+	// the first creature whose IsUserControlled flag is set.
+	reg("CSession::class CActor ActorInFocus()", [](const NativeContext &c) {
+		if (const auto *s = session_of(c.world, c.self())) {
+			for (const auto &slot : s->slots) {
+				if (auto *actor = slot->creature; actor && actor->user_controlled) {
+					c.ret_object(actor);
+					return;
+				}
+			}
+		}
+		c.ret_object(nullptr);
+	});
 	for (const char *k : {"CStandardSession::class CStandardSessionModifier Master()", "CSession::class CSessionModifier Master()"}) {
 		reg(k, [S](const NativeContext &c) {
 			auto *s = S(c);

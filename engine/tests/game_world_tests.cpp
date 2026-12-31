@@ -183,6 +183,44 @@ void test_remove_event_relays(game::World &w) {
 	w.destroy(target);
 }
 
+void test_session_actor_in_focus(game::World &w) {
+	vm::ScriptClass cls;
+	cls.code.classes.push_back({"CSession", 0});
+	cls.code.intrinsics.push_back({0, "class CActor ActorInFocus()"});
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cls = &cls;
+	method.cm = &compiled;
+	vm::Instance inst;
+	auto &mem = w.memory();
+	vm::Executor exec(mem, w, inst, 4096);
+	exec.start(method);
+	const uint32_t args = mem.alloc(4);
+	auto focus = [&](const game::GameObject *session) {
+		mem.set<uint32_t>(args, session ? session->handle : 0);
+		w.intrinsic(exec, 0, args);
+		return w.object(mem.get<uint32_t>(args));
+	};
+	auto session = std::make_shared<game::SessionState>();
+	session->obj = w.create_child(nullptr, "Match", "Session\\Standard");
+	w.sessions.push_back(session);
+	for (const char *name : {"Previous player", "Current player"}) {
+		auto slot = std::make_unique<game::SessionSlot>();
+		slot->creature = w.create_child(session->obj, name, "Actor");
+		session->slots.push_back(std::move(slot));
+	}
+	auto *earlier = session->slots[0]->creature;
+	auto *later = session->slots[1]->creature;
+	check(focus(session->obj) == nullptr, "actor in focus is empty when no creature is user controlled");
+	later->user_controlled = true;
+	check(focus(session->obj) == later, "actor in focus skips nonlocal creatures");
+	earlier->user_controlled = true;
+	check(focus(session->obj) == earlier, "actor in focus follows session slot order");
+	check(focus(nullptr) == nullptr, "a null receiver has no focus");
+	w.sessions.pop_back();
+	w.destroy(session->obj);
+}
+
 }  // namespace
 
 int main() {
@@ -194,6 +232,7 @@ int main() {
 		test_instance_reuse(w);
 		test_scene_lists(w);
 		test_remove_event_relays(w);
+		test_session_actor_in_focus(w);
 	}
 	printf("%s (%d failures)\n", failures ? "FAIL" : "OK", failures);
 	return failures != 0;
