@@ -78,7 +78,7 @@ const std::set<std::string> &engine_guids(const std::filesystem::path &data) {
 	auto it = cache.find(data);
 	if (it != cache.end()) return it->second;
 	std::set<std::string> &out = cache[data];
-	std::ifstream in(data.parent_path() / "Engine" / "Core.ModuleDLL", std::ios::binary);
+	std::ifstream in(de::engine_directory(data) / "Core.ModuleDLL", std::ios::binary);
 	if (!in) return out;
 	std::vector<uint8_t> module((std::istreambuf_iterator<char>(in)), {});
 	for (auto &res : de::pe_deobjects_resources(module)) {
