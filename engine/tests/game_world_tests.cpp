@@ -399,6 +399,50 @@ void test_landing_probe(game::World &w) {
 	w.destroy(floor_surface);
 }
 
+void test_joystick_orientation(game::World &w) {
+	const char *names[] = {"Up", "UpRight", "Right", "DownRight", "Down", "DownLeft", "Left", "UpLeft"};
+	vm::ScriptClass cls;
+	cls.code.classes.push_back({"CJoystickInputManager", 0});
+	for (const char *name : names)
+		cls.code.intrinsics.push_back({0, std::string("bool IsOrientation") + name + "()"});
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cm = &compiled;
+	method.cls = &cls;
+	vm::Instance inst;
+	vm::Executor exec(w.memory(), w, inst, 4096);
+	exec.start(method);
+	const uint32_t args = w.memory().alloc(4);
+	auto matches = [&](const game::GameObject &pad, int expected) {
+		for (uint32_t i = 0; i < std::size(names); ++i) {
+			w.memory().set<uint32_t>(args, pad.handle);
+			w.intrinsic(exec, i, args);
+			if (w.memory().get<uint32_t>(args) != uint32_t(int(i) == expected)) return false;
+		}
+		return true;
+	};
+	auto *observer_pad = w.create_child(nullptr, "Observer input", "CreatureController\\JoystickInputManager");
+	observer_pad->input_device = 0;
+	w.input_history.push_back({0, 1, 0});
+	bool all = true;
+	for (int i = 0; i < 9; ++i) {
+		observer_pad->pad_record = uint16_t(1u << i);
+		all &= matches(*observer_pad, i);
+	}
+	check(all, "joystick direction tests match exactly one recorded direction, or none when neutral");
+	observer_pad->input_device = -1;
+	observer_pad->pad_orientation = 4;
+	check(matches(*observer_pad, 4), "an unbound joystick reads its default direction");
+	auto *fighter = w.create_child(nullptr, "Player", "Actor");
+	fighter->fighter = fighter->user_controlled = true;
+	auto *player_pad = w.create_child(fighter, "Player input", "CreatureController\\JoystickInputManager");
+	player_pad->input_device = 0;
+	check(matches(*player_pad, 0), "a player's joystick reads the fighter input history");
+	w.input_history.clear();
+	w.destroy(fighter);
+	w.destroy(observer_pad);
+}
+
 }  // namespace
 
 int main() {
@@ -415,6 +459,7 @@ int main() {
 		test_attack_owner_copy(dir);
 		test_local_input_clock(dir);
 		test_landing_probe(w);
+		test_joystick_orientation(w);
 	}
 	printf("%s (%d failures)\n", failures ? "FAIL" : "OK", failures);
 	return failures != 0;
