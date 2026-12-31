@@ -60,7 +60,7 @@ void Mixer::mix_voice(Voice &v, float *out, int frames) {
 	const auto &s = *v.sound;
 	const size_t n = s.samples.size() / size_t(std::max(1, s.channels));
 	const uint64_t end = uint64_t(n) << kFracBits;
-	if (!out || v.silent) {
+	if (!out || v.silent || (v.replay_discard && !v.replay_fade)) {
 		v.pos += v.step * uint64_t(frames);
 		if (v.loop && end) v.pos %= end;
 	} else {
@@ -82,6 +82,12 @@ void Mixer::mix_voice(Voice &v, float *out, int frames) {
 			};
 			float l = hermite(0);
 			float r = s.channels > 1 ? hermite(1) : l;
+			float fade=1.f;
+			if (v.replay_discard) {
+				fade=float(v.replay_fade)/std::max(1,rate_/200);
+				if (v.replay_fade) --v.replay_fade;
+				l*=fade; r*=fade;
+			}
 			out[i * 2] += l * v.left;
 			out[i * 2 + 1] += r * v.right;
 			v.pos += v.step;
@@ -103,9 +109,9 @@ void Mixer::mix(float *out, int frames) {
 	std::fill(out, out + frames * 2, 0.0f);
 	if (music_) music_->mix(out, frames);
 	std::lock_guard<std::mutex> g(lock_);
-	for (auto &v : voices_) mix_voice(v, out, frames);
+	for (auto &v : voices_) mix_voice(v, replay_reverse_ ? nullptr : out, frames);
 	for (auto &e : elements_) {
-		if (e.buffer) mix_voice(e.voice, out, frames);
+		if (e.buffer) mix_voice(e.voice, replay_reverse_ ? nullptr : out, frames);
 	}
 	voices_.erase(std::remove_if(voices_.begin(), voices_.end(), [](const Voice &v) { return !v.playing; }), voices_.end());
 	for (int i = 0; i < frames * 2; ++i) out[i] = std::clamp(out[i], -1.0f, 1.0f);
@@ -474,6 +480,20 @@ void Mixer::update_speakers(game::World &world, const de::Transform &listener) {
 }
 
 void Mixer::play_requests(game::World &world, const de::Transform &listener) {
+	if (replay_cut_!=world.replay_sound.cut || replay_reverse_!=world.replay_sound.reversing) {
+		std::lock_guard<std::mutex> guard(lock_);
+		replay_reverse_=world.replay_sound.reversing;
+		if (replay_cut_!=world.replay_sound.cut) {
+			replay_cut_=world.replay_sound.cut;
+			const auto discard=[this](Voice &voice) {
+				if (voice.replay_discard) return;
+				voice.replay_discard=true;
+				voice.replay_fade=unsigned(std::max(1,rate_/200));
+			};
+			for (auto &voice:voices_) discard(voice);
+			for (auto &element:elements_) if (element.buffer && !element.voice.loop) discard(element.voice);
+		}
+	}
 	update_speakers(world, listener);
 	auto requests = std::move(world.sound_requests);
 	world.sound_requests.clear();
@@ -516,7 +536,8 @@ void Mixer::play_requests(game::World &world, const de::Transform &listener) {
 		// frequency x noise frequency, at most 1.5; CenterRand(v) = rand() v / 32768 - v / 2.
 		float center = float(game::crt_rand()) * s->frequency_variance / 32768.0f - s->frequency_variance * 0.5f;
 		float freq = std::min(1.5f, (center + 1.0f) * r.frequency * s->frequency);
-		if (!audible) continue;
+		if (!audible || world.replay_sound.reversing ||
+			(r.replay_leader_announcement && world.replay_sound.drop_rebuilt_leader(world.system_ms()))) continue;
 		v.step = step_for(*s, std::max(0.05f, freq), rate_);
 		v.left = v.right = 0;
 		update(v, listener, 0);

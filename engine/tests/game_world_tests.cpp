@@ -682,6 +682,30 @@ void test_session_actor_in_focus(game::World &w) {
 	w.destroy(session->obj);
 }
 
+void test_sound_transport() {
+	game::World::ReplaySoundTransport audio;
+	audio.seek(1000, true);
+	check(audio.cut == 0 && !audio.reversing, "live game ignores transport");
+	audio.begin();
+	audio.at(80, 1000);
+	audio.at(100, 1020);
+	check(!audio.cut, "normal VCR step");
+	audio.reverse(true, 1020);
+	audio.at(70, 1040);
+	audio.at(40, 1060);
+	check(audio.cut == 1 && audio.reversing, "one cut on entry into reverse");
+	audio.reverse(false, 1100);
+	check(!audio.reversing && audio.drop_rebuilt_leader(4100), "resumed announcement at window edge");
+	check(!audio.drop_rebuilt_leader(4100), "only the first announcement");
+	audio.seek(5000, true);
+	check(!audio.drop_rebuilt_leader(8001), "no stale suppression");
+	audio.end();
+	check(!audio.active && !audio.reversing && audio.cut == 3, "closing cuts held tails");
+	audio.begin();
+	audio.seek(9000, false);
+	check(!audio.drop_rebuilt_leader(9000), "forward jump retains announcements");
+}
+
 }  // namespace
 
 int main() {
@@ -705,6 +729,7 @@ int main() {
 		test_instance_colour(w);
 		test_remove_event_relays(w);
 		test_session_actor_in_focus(w);
+		test_sound_transport();
 	}
 	printf("%s (%d failures)\n", failures ? "FAIL" : "OK", failures);
 	return failures != 0;

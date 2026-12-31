@@ -52,6 +52,8 @@ private:
 		uint64_t pos = 0, step = uint64_t(1) << kFracBits;  // source frames, 32.32 fixed point
 		uint32_t hz = 0;                                     // IDirectSoundBuffer::SetFrequency
 		bool playing = true, loop = false, silent = false;
+		bool replay_discard=false;
+		unsigned replay_fade=0;
 		float left = 1, right = 1;
 		// The speaker: its sphere (centre, hotspot, falloff), volume (+0x50) and update rate
 		// (+0xb0, +0xac).
@@ -100,7 +102,7 @@ private:
 	bool element_playing(const Element &e) const;
 	static void callback(void *self, Uint8 *stream, int len);
 	// Mix (or with no output only advance) one voice.
-	static void mix_voice(Voice &v, float *out, int frames);
+	void mix_voice(Voice &v, float *out, int frames);
 	void advance(int frames);
 public:
 	void mix(float *out, int frames);
@@ -117,6 +119,8 @@ private:
 	std::set<std::pair<game::GameObject *, game::GameObject *>> watched_;  // (affector, speaker) in the scene
 	std::set<const de::Sound *> loopable_;  // noise elements made loopable (+0x30)
 	double carry_ = 0;  // update_speakers' own advance
+	uint64_t replay_cut_=0;
+	bool replay_reverse_=false;
 	std::map<std::pair<const de::ObjectsFile *, uint32_t>, std::unique_ptr<de::Sound>> cache_;
 	std::unique_ptr<MusicPlayer> music_;
 	float sfx_volume_ = 1.0f;  // DE_CSpeaker::GlobalSFXVolume (the registry default)

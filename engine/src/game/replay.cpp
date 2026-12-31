@@ -1462,6 +1462,7 @@ bool in_session(World &w, const GameObject *o) {
 void forget(World &w) {
 	auto &R = rw(w);
 	if (R.record && !R.record->recording) {
+		w.replay_sound.end();
 		w.time_scale = 1;  // the VCR's scale goes with the replay
 		w.passed_ms = 0;
 		for (Brain *b : w.brains()) b->inst.controlled = true;
@@ -1680,6 +1681,7 @@ bool start_replay(World &w, const std::shared_ptr<SessionRecord> &rec) {
 	ss.single_player = false;
 	ss.max_player_clients = 4;
 	ss.replaying = true;
+	w.replay_sound.begin();
 	ss.record = rec;
 	R.session = &ss;
 	printf("replaying %s (%s)\n", desc.info().name.c_str(), rec->name.c_str());
@@ -2361,6 +2363,7 @@ void replay_after_pass(World &w) {
 		}
 	}
 	R.last_ms = now;
+	w.replay_sound.at(now,w.system_ms());
 	for (GameObject *o : w.scene_objects()) R.prepared.emplace(o->handle, now);
 	// DE_CSession::Update's fixups (NeedFixup, then SetupOwnerForState of the newest held state).
 	for (auto &[h, sm] : R.managers) {
