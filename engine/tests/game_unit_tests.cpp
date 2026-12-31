@@ -7,6 +7,8 @@
 #include <vector>
 
 #include "game/bone_channels.h"
+#include "../app/pan71.h"
+#include <limits>
 #include "game/native_math.h"
 
 namespace {
@@ -41,6 +43,31 @@ std::vector<int> walk(int order, int n, int count) {
 }  // namespace
 
 int main() {
+	// Direct gain is conserved as a source travels between adjacent speakers.
+	for (int i = -360; i <= 360; ++i) {
+		float p[8];
+		openbg_pan71(float(sin(i * .01745329252)), float(cos(i * .01745329252)), .625f, p);
+		double energy = 0;
+		int active = 0;
+		for (float v : p) {
+			energy += v*v;
+			active += v > 0;
+		}
+		check(fabs(energy - .625*.625) < 1.e-6 && active <= 2 && p[OPENBG_LFE] == 0, "pan preserves power");
+	}
+	float pan[8];
+	openbg_pan71(0, 1, 1, pan);
+	check(pan[OPENBG_FC] == 1, "ahead");
+	openbg_pan71(-1, 0, 1, pan);
+	check(pan[OPENBG_SL] == 1, "left side");
+	openbg_pan71(1, 0, 1, pan);
+	check(pan[OPENBG_SR] == 1, "right side");
+	openbg_pan71(0, -1, 1, pan);
+	check(fabs(pan[OPENBG_BL] - pan[OPENBG_BR]) < 1.e-6 && pan[OPENBG_BL] > .7, "behind");
+	openbg_pan71(0, 0, 1, pan);
+	check(pan[OPENBG_FL] == pan[OPENBG_FR] && pan[OPENBG_FR] > .7f, "no bearing");
+	openbg_pan71(std::numeric_limits<float>::quiet_NaN(), 1, 1, pan);
+	for (float v : pan) check(v == 0, "invalid bearing");
 	// RaiseToPower through __ftol.
 	check(game::ftol(std::pow(2.0, 3.0)) == 8, "ftol: 2^3 = 8");
 	check(game::ftol(-2.7) == -2 && game::ftol(2.7) == 2, "ftol truncates towards zero");

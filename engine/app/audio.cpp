@@ -1,4 +1,6 @@
 #include "audio.h"
+#include "pan71.h"
+#include <cstring>
 
 #include <algorithm>
 #include <cmath>
@@ -9,19 +11,64 @@
 #include "game/session.h"
 
 namespace audio {
+namespace {
+int requested_channels() {
+	const char *layout=std::getenv("OPENBG_AUDIO_CHANNELS");
+	return layout && std::strcmp(layout,"8")==0 ? 8 : 2;
+}
+// Optional shared margin for conversion to a different device rate.
+// Preserve the stereo path, including fallback, and never boost.
+float output_gain(int channels) {
+	if (channels!=8) return 1.f;
+	const char *value=std::getenv("OPENBG_AUDIO_MARGIN_DB");
+	if (!value || !*value) return 1.f;
+	char *end=nullptr;
+	const float db=std::strtof(value,&end);
+	if (*end || !std::isfinite(db) || db<0.f || db>12.f) return 1.f;
+	if (std::getenv("OPENBG_AUDIO_LOG")) fprintf(stderr,"[audio] 7.1 output margin %.2f dB\n",db);
+	return std::pow(10.f,-db/20.f);
+}
+// Keep the stereo program intact on FL/FR. Scale only the spatial mix
+// when the combined signal would overload a channel, linked across all eight.
+void join71(float *spatial,const float *program,int frames) {
+	for(int i=0;i<frames;++i) {
+		float *s=spatial+8*i;
+		const float *p=program+2*i;
+		float scale=1;
+		for(int c=0;c<8;++c) {
+			if(s[c]==0) continue;
+			const float base=c<2?p[c]:0.f;
+			const float room=std::max(0.f,.9999f-(s[c]>0 ? base : -base));
+			if(std::abs(s[c])>room) scale=std::min(scale,room/std::abs(s[c]));
+		}
+		for(int c=0;c<8;++c) s[c]=(c<2?p[c]:0.f)+scale*s[c];
+	}
+}
+}  // namespace
 
-bool Mixer::open() {
+bool Mixer::open(bool output) {
+	output_=output;
 	if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return false;
 	SDL_AudioSpec want{}, have{};
 	want.freq = 44100;
 	want.format = AUDIO_F32SYS;
-	want.channels = 2;
+	want.channels = Uint8(requested_channels());
 	want.samples = 1024;
 	want.callback = &Mixer::callback;
 	want.userdata = this;
-	dev_ = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
+	dev_ = SDL_OpenAudioDevice(nullptr, 0, &want, &have, want.channels==8 ? SDL_AUDIO_ALLOW_CHANNELS_CHANGE : 0);
+	if(want.channels==8 && (!dev_ || have.channels!=8)) {
+		if(dev_) SDL_CloseAudioDevice(dev_);
+		want.channels=2;
+		dev_=SDL_OpenAudioDevice(nullptr,0,&want,&have,0);
+		fprintf(stderr,"[audio] requested 7.1 unavailable, retrying stereo\n");
+	}
 	if (!dev_) return false;
 	rate_ = have.freq;
+	channels_=have.channels;
+	output_gain_=output_gain(channels_);
+	if(channels_==8) program_=std::make_unique<float[]>(block_*2);
+	if(std::getenv("OPENBG_AUDIO_LOG")) fprintf(stderr,"[audio] device requested %d obtained %d rate %d\n",requested_channels(),channels_,rate_);
 	if (const char *rec = getenv("OPENBG_RECORD_AUDIO")) record_ = fopen(rec, "wb");
 	if (!getenv("OPENBG_NO_MUSIC")) {
 		music_ = std::make_unique<MusicPlayer>(rate_);
@@ -34,6 +81,10 @@ bool Mixer::open() {
 void Mixer::open_offline(int rate) {
 	rate_ = rate;
 	offline_ = true;
+	channels_=requested_channels();
+	output_gain_=output_gain(channels_);
+	if(channels_==8) program_=std::make_unique<float[]>(block_*2);
+	if(std::getenv("OPENBG_AUDIO_LOG")) fprintf(stderr,"[audio] offline requested %d obtained %d rate %d\n",requested_channels(),channels_,rate_);
 	if (const char *rec = getenv("OPENBG_RECORD_AUDIO")) record_ = fopen(rec, "wb");
 	if (!getenv("OPENBG_NO_MUSIC")) {
 		music_ = std::make_unique<MusicPlayer>(rate_);
@@ -42,7 +93,7 @@ void Mixer::open_offline(int rate) {
 }
 
 void Mixer::pump(int frames) {
-	std::vector<float> buf(size_t(frames) * 2);
+	std::vector<float> buf(size_t(frames) * channels_);
 	mix(buf.data(), frames);
 }
 
@@ -52,10 +103,17 @@ Mixer::~Mixer() {
 }
 
 void Mixer::callback(void *self, Uint8 *stream, int len) {
-	static_cast<Mixer *>(self)->mix(reinterpret_cast<float *>(stream), len / int(sizeof(float) * 2));
+	auto *m=static_cast<Mixer *>(self);
+	const int stride=int(sizeof(float))*m->channels_;
+	if(len<=0) return;
+	if(len%stride) { std::fill_n(stream,len,Uint8(0)); return; }
+	m->mix(reinterpret_cast<float *>(stream),len/stride);
+	// The second TV seat advances normal voice selection and timing. Drop
+	// only this device's output to avoid duplicate impacts and music.
+	if (!m->output_) std::fill_n(stream,len,Uint8{0});
 }
 
-void Mixer::mix_voice(Voice &v, float *out, int frames) {
+void Mixer::mix_voice(Voice &v, float *out, int frames,float *spatial) {
 	if (!v.playing || !v.sound) return;
 	const auto &s = *v.sound;
 	const size_t n = s.samples.size() / size_t(std::max(1, s.channels));
@@ -64,7 +122,8 @@ void Mixer::mix_voice(Voice &v, float *out, int frames) {
 		v.pos += v.step * uint64_t(frames);
 		if (v.loop && end) v.pos %= end;
 	} else {
-		for (int i = 0; i < frames && v.pos < end; ++i) {
+		int i=0;
+		for (; i < frames && v.pos < end; ++i) {
 			size_t k = size_t(v.pos >> kFracBits);
 			float frac = float(v.pos & ((uint64_t(1) << kFracBits) - 1)) / 4294967296.0f;
 			auto at = [&](size_t f, int ch) {
@@ -82,8 +141,12 @@ void Mixer::mix_voice(Voice &v, float *out, int frames) {
 			};
 			float l = hermite(0);
 			float r = s.channels > 1 ? hermite(1) : l;
-			out[i * 2] += l * v.left;
-			out[i * 2 + 1] += r * v.right;
+			if(spatial && v.positional71 && s.channels==1 && !v.on_camera) {
+				for(int c=0;c<8;++c) spatial[8*i+c]+=l*v.gain71[c];
+			} else {
+				out[i * 2] += l * v.left;
+				out[i * 2 + 1] += r * v.right;
+			}
 			v.pos += v.step;
 			if (v.loop && v.pos >= end) v.pos -= end;
 		}
@@ -100,16 +163,31 @@ void Mixer::advance(int frames) {
 }
 
 void Mixer::mix(float *out, int frames) {
-	std::fill(out, out + frames * 2, 0.0f);
-	if (music_) music_->mix(out, frames);
+	bool bounded=channels_==8;
+	if (bounded && frames>block_) {
+		while (frames>0) {
+			const int block=std::min(frames,block_);
+			mix(out,block);
+			out+=channels_*block;
+			frames-=block;
+		}
+		return;
+	}
+	float *program=channels_==8 ? program_.get() : out;
+	float *spatial=channels_==8 ? out : nullptr;
+	std::fill_n(out,frames*channels_,0.f);
+	if(spatial) std::fill_n(program,frames*2,0.f);
+	if (music_) music_->mix(program, frames);
 	std::lock_guard<std::mutex> g(lock_);
-	for (auto &v : voices_) mix_voice(v, out, frames);
+	for (auto &v : voices_) mix_voice(v, program, frames, spatial);
 	for (auto &e : elements_) {
-		if (e.buffer) mix_voice(e.voice, out, frames);
+		if (e.buffer) mix_voice(e.voice, program, frames, spatial);
 	}
 	voices_.erase(std::remove_if(voices_.begin(), voices_.end(), [](const Voice &v) { return !v.playing; }), voices_.end());
-	for (int i = 0; i < frames * 2; ++i) out[i] = std::clamp(out[i], -1.0f, 1.0f);
-	if (record_) fwrite(out, sizeof(float), size_t(frames) * 2, record_);
+	if(spatial) join71(spatial,program,frames);
+	for (int i = 0; i < frames * channels_; ++i) out[i] = std::clamp(out[i], -1.0f, 1.0f);
+	if (output_gain_!=1.f) for (int i=0; i<frames*channels_; ++i) out[i]*=output_gain_;
+	if (record_) fwrite(out, sizeof(float), size_t(frames) * channels_, record_);
 }
 
 const de::Sound *Mixer::sound(const de::World &data, const de::ObjectRef &r) {
@@ -159,6 +237,7 @@ void Mixer::set_gains(Voice &v, float buffer_mb, const std::array<float, 3> &at,
                       const std::array<float, 3> *relative) const {
 	if (buffer_mb < -10000) return;  // DSERR_INVALIDPARAM: the buffer keeps its volume
 	auto gain = [](float mb) { return std::pow(10.0f, std::max(mb, -10000.0f) / 2000.0f); };
+	v.positional71=false;
 	if (!software_3d) {
 		// No hardware 3D buffers at start-up: the buffers have no 3D control, so every sound is
 		// centred at its buffer volume.
@@ -186,6 +265,10 @@ void Mixer::set_gains(Voice &v, float buffer_mb, const std::array<float, 3> &at,
 	auto level = [](float p) { return p <= 0 ? -10000.0f : std::trunc(1000.0f * std::log10(p)); };
 	v.left = gain(buffer_mb - 500 + level(1 - pr));
 	v.right = gain(buffer_mb - 500 + level(pr));
+	if(channels_==8 && !v.on_camera && v.sound && v.sound->channels==1) {
+		openbg_pan71(ds[0],ds[2],std::hypot(v.left,v.right),v.gain71.data());
+		v.positional71=true;
+	}
 }
 
 // IDirectSoundBuffer::SetFrequency takes whole hertz (the original's __ftol truncates).
@@ -493,7 +576,7 @@ void Mixer::play_requests(game::World &world, const de::Transform &listener) {
 		// DE_CNoise::GetNoiseToPlay: an alternate, with the alternate chance (percent).
 		if (!s->alternates.empty() && game::random01(world) * 100.0f < s->alternate_chance) {
 			auto &alt = s->alternates[size_t(game::random01(world) * float(s->alternates.size())) % s->alternates.size()];
-			if (const de::Sound *a = sound(world.data(), alt)) s = a;
+			if (const de::Sound *a = sound(world.data(), alt)) { s = a; ref = alt; }
 		}
 		Voice v{s};
 		v.volume = r.volume * s->volume;
