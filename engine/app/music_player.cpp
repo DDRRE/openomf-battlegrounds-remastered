@@ -185,10 +185,12 @@ void MusicPlayer::update(game::World &world) {
 	game::GameObject *s = world.music->music_speaker();
 	if (!s) return;
 	auto &sp = world.music->speaker(s);
-	if (sp.serial != serial_ || s != speaker_) {
+	auto submit = [&](bool continuation = false) {
 		serial_ = sp.serial;
 		speaker_ = s;
 		DmSegment *seg = sp.playing ? segment(world, sp.active) : nullptr;
+		// An unavailable follow-up must not truncate a valid current segment.
+		if (continuation && !seg) return;
 		uint64_t len = 1;
 		if (seg) len = std::max<uint64_t>(1, uint64_t(DmSegment_getLength(seg) * double(DmSegment_getRepeats(seg) + 1) * rate_));
 		if (kDebug) fprintf(stderr, "[music %u] %s %s (%.1f s)\n", world.frame(), sp.queued ? "queue" : seg ? "start" : "stop", sp.active && seg ? sp.active->name.c_str() : "-", double(len) / rate_);
@@ -209,6 +211,9 @@ void MusicPlayer::update(game::World &world) {
 			reported_almost_ = false;
 		}
 		ended_ = false;
+	};
+	if (sp.serial != serial_ || s != speaker_) {
+		submit();
 		return;
 	}
 	bool ended, almost;
@@ -221,7 +226,17 @@ void MusicPlayer::update(game::World &world) {
 		if (almost) reported_almost_ = true;
 	}
 	if (ended) world.music->segment_ended(s);
-	else if (almost) world.music->segment_almost_over(s);
+	else if (almost) {
+		world.music->segment_almost_over(s);
+		// Stock submits the successor during the notification pass. A mixer
+		// block can finish the current segment before another world update.
+		if (sp.serial != serial_ && sp.playing && sp.queued) submit(true);
+	} else if (sp.playing && sp.active) {
+		// Load the likely successor outside the notification window. The
+		// mood at almost-end still decides which segment actually plays.
+		if (auto *next = world.music->jump(sp.active, sp.mood); next && !segments_.contains(next))
+			segment(world, next);
+	}
 }
 
 void MusicPlayer::play(DmSegment *seg) {
