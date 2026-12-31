@@ -191,6 +191,9 @@ void run_tester(World &w, Tester &t) {
 // and (unless m_MaxNumberOfHits allows more) one hit per attack name until the victim resets
 // its hit list.
 bool add_potential_victim(World &w, uint32_t info, AttackState &a, GameObject *victim) {
+	// A recorded fighter receives its hit states from the replay. A
+	// re-simulated projectile must not apply another live contact.
+	if (victim->fighter && replay_owns_contacts(w, victim)) return false;
 	for (auto &h : combat(w).hits) {
 		if (h.id == a.id && h.owner == a.owner && h.victim == victim) {
 			return false;
