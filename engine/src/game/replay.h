@@ -14,6 +14,10 @@
 
 #include "de/scene.h"
 
+namespace vm {
+struct CompiledMethod;
+}
+
 namespace game {
 
 class World;
@@ -102,7 +106,7 @@ bool net_awaiting_first_state(World &w, const GameObject &o);
 void creature_state_tick_end(World &w, GameObject &o);
 // DE_CActor::CanStateInterrupt (vtable +0x138 in 2.123): may a lagged state in `next` replace a
 // newer no-interrupt one in `current` (network play only; replays never ask).
-bool can_state_interrupt(const GameObject &actor, const std::string &current, const std::string &next);
+bool can_state_interrupt(const GameObject &actor, const vm::CompiledMethod &current, const vm::CompiledMethod &next);
 // DE_CCreature::ObjPrepare: a creature with no tick rate joins the scene's delta-tick list when
 // its +0x1e0 is set (none in the shipped data).
 bool creature_delta_ticked(const GameObject &o);

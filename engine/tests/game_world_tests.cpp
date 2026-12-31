@@ -4,6 +4,7 @@
 #include <cstring>
 #include <filesystem>
 
+#include "game/replay.h"
 #include "game/session.h"
 #include "game/runtime.h"
 
@@ -229,6 +230,23 @@ void test_session_actor_in_focus(game::World &w) {
 	w.destroy(session->obj);
 }
 
+void test_hit_evade_interrupt() {
+	game::GameObject fighter;
+	fighter.fighter = true;
+	vm::CompiledMethod fall{}, evade{};
+	fall.name = "Fall(byte)";
+	fall.signature = "BFighter:StandardGetHit.FlyingFall(byte)";
+	evade.name = "HitEvade(byte)";
+	evade.signature = "BFighter:AirHitEvade(byte)";
+	check(game::can_state_interrupt(fighter, fall, evade), "fall can be interrupted by the 2.151 hit evade");
+	evade.name = "HitEvade(byte,bool)";
+	evade.signature = "BFighter:AirHitEvade(byte,bool)";
+	check(game::can_state_interrupt(fighter, fall, evade), "fall can be interrupted by the 2.172 hit evade");
+	evade.name = "HitEvade(byte,float)";
+	evade.signature = "BFighter:AirHitEvade(byte,float)";
+	check(!game::can_state_interrupt(fighter, fall, evade), "fall cannot be interrupted by an unrelated overload");
+}
+
 }  // namespace
 
 int main() {
@@ -241,6 +259,10 @@ int main() {
 		test_scene_lists(w);
 		test_remove_event_relays(w);
 		test_session_actor_in_focus(w);
+	}
+	{
+		game::World w(dir);
+		test_hit_evade_interrupt();
 	}
 	printf("%s (%d failures)\n", failures ? "FAIL" : "OK", failures);
 	return failures != 0;
