@@ -21,6 +21,7 @@
 #include "game/netplay.h"
 #include "game/replay.h"
 #include "game/forces.h"
+#include "game/hit_effect_packet.h"
 #include "game/particles.h"
 #include "game/runtime.h"
 #include "game/perf.h"
@@ -1474,6 +1475,58 @@ void register_combat_natives(World &w) {
 		for (uint32_t off : {kEffectType, kReactionType, kAttackType}) c.mem().set<uint32_t>(a + off, squeezed());
 		for (uint32_t off : {kConnectPoint, kEffectDirection, kEffectDirection2}) take(c.mem().ptr(a + off, 12), 12);
 		take(c.mem().ptr(a + kFlags, 1), 1);
+	});
+	// The reference overload carries the effect in actor-relative coordinates.
+	// Enable it for local tapes while leaving the live and network effect paths alone.
+	auto hit_packet_args = [=](const NativeContext &c, hit_effect_packet::Point &origin) {
+		const auto info = info_of(c);
+		const auto data = c.arg<uint32_t>(0);
+		if (!info || !data) return false;
+		const auto cls = c.world.instance_class(data);
+		if (cls != "CData" && cls != "CObject::CData") return false;
+		if (const auto *reference = c.arg_object(1)) {
+			if (!reference->is("Actor")) return false;
+			origin = reference->world().t;
+		} else if (c.arg<uint32_t>(1)) {
+			return false;
+		}
+		return true;
+	};
+	reg("CObject::CAttackInfo::PackForGetHitEffect(class CData,class CActor)", [=](const NativeContext &c) {
+		if (net_role(c.world) != NetRole::None || !replay_session(c.world) || replaying(c.world)) return;
+		hit_effect_packet::Point origin{};
+		if (!hit_packet_args(c, origin)) return;
+		const auto a = info_of(c);
+		auto &mem = c.mem();
+		const hit_effect_packet::Effect effect{
+			mem.get<float>(a + kDamage), mem.get<float>(a + kGuideToLastHit),
+			mem.get<uint32_t>(a + kEffectType), mem.get<uint32_t>(a + kReactionType),
+			mem.get<uint32_t>(a + kAttackType), vec_at(c, a + kConnectPoint),
+			vec_at(c, a + kEffectDirection), vec_at(c, a + kEffectDirection2), mem.get<uint8_t>(a + kFlags)
+		};
+		if (auto bytes = hit_effect_packet::encode(effect, origin))
+			cdata_bytes(c.world, c.arg<uint32_t>(0)) = std::move(*bytes);
+	});
+	reg("CObject::CAttackInfo::UnpackForGetHitEffect(class CData,class CActor)", [=](const NativeContext &c) {
+		if (net_role(c.world) != NetRole::None || !replaying(c.world) || !c.world.combat) return;
+		hit_effect_packet::Point origin{};
+		if (!hit_packet_args(c, origin)) return;
+		const auto &data = static_cast<CombatState *>(c.world.combat.get())->cdata;
+		const auto entry = data.find(c.arg<uint32_t>(0));
+		if (entry == data.end()) return;
+		const auto effect = hit_effect_packet::decode(entry->second, origin);
+		if (!effect) return;
+		const auto a = info_of(c);
+		auto &mem = c.mem();
+		mem.set<float>(a + kDamage, effect->damage);
+		mem.set<float>(a + kGuideToLastHit, effect->guide);
+		mem.set<uint32_t>(a + kEffectType, effect->effect);
+		mem.set<uint32_t>(a + kReactionType, effect->reaction);
+		mem.set<uint32_t>(a + kAttackType, effect->type);
+		memcpy(mem.ptr(a + kConnectPoint, 12), effect->point.data(), 12);
+		memcpy(mem.ptr(a + kEffectDirection, 12), effect->direction.data(), 12);
+		memcpy(mem.ptr(a + kEffectDirection2, 12), effect->direction2.data(), 12);
+		mem.set<uint8_t>(a + kFlags, effect->flags);
 	});
 	// RegisterStandardComboAttackCaller (0x35022880): GuideToLastActorHit(frames, power)
 	// and RegisterStandardState (which only concerns replication here).
