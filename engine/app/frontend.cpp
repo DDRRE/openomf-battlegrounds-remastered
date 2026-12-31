@@ -198,10 +198,12 @@ int main(int argc, char **argv) {
 	int shot_w = 1024, shot_h = 768;  // --size WxH: a screenshot run's frame
 	bool no_mods = false;
 	std::string mods_file;
+	std::string chosen_paint;  // --model: select a paint by name with --choose
 	std::vector<std::filesystem::path> extra_addons;  // --addon
 	for (int i = 2; i < argc; ++i) {
 		if (!strcmp(argv[i], "--screenshot") && i + 1 < argc) shot = argv[++i];
 		else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "--model") && i + 1 < argc) chosen_paint = argv[++i];
 		else if (!strcmp(argv[i], "--size") && i + 1 < argc) sscanf(argv[++i], "%dx%d", &shot_w, &shot_h);
 		else if (!strcmp(argv[i], "--launch") && i + 1 < argc) launch = argv[++i];
 		else if (!strcmp(argv[i], "--start-match") && i + 1 < argc) start_match = atoi(argv[++i]);
@@ -480,6 +482,18 @@ int main(int argc, char **argv) {
 				if (std::find(choose.begin(), choose.end(), d.info().name) != choose.end()) {
 					printf("UI \"%s\": chose %s\n", u.description.c_str(), d.info().name.c_str());
 					if (d.info().class_path == "Description\\Pilot") app.last_pilot = d;
+					if (!chosen_paint.empty() && d.info().class_path == "Description\\Creature\\Fighter") {
+						// Follow the same resource choice as the interactive model picker.
+						for (const auto &paint : game::fighter_models(world.data(), d)) {
+							if (paint.info().name != chosen_paint) continue;
+							auto models = game::passive_references(world.data(), paint);
+							if (models.empty() || models[0].info().class_path != "FighterModel") continue;
+							printf("Selected model %s for %s\n", models[0].info().name.c_str(), d.info().name.c_str());
+							game::complete_ui(world, ui, d.info().guid, &models[0].info().guid);
+							return;
+						}
+						fprintf(stderr, "%s has no paint job %s, using its default\n", d.info().name.c_str(), chosen_paint.c_str());
+					}
 					game::complete_ui(world, ui, d.info().guid);
 					return;
 				}

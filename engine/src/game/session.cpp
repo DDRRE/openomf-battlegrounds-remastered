@@ -630,6 +630,9 @@ GameObject *new_resource(World &w, GameObject *desc, const de::Guid *model) {
 			m = res.empty() ? de::ObjectRef{} : res[0];
 		}
 		if (!m && refs.size() > 1) m = refs[1];
+		if (getenv("OPENBG_DEBUG_SESSION"))
+			fprintf(stderr, "[session %u] creating %s, paint %s (%s)\n", w.frame(), src.info().name.c_str(),
+			        m ? m.info().name.c_str() : "none", model ? "selected" : "default");
 		GameObject *model = m ? add(m) : nullptr;
 		if (model && model->is("FighterModel")) w.setup_creature_model(model, res);
 	}
