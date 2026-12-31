@@ -52,6 +52,7 @@
 #include "game/ui.h"
 #include "audio.h"
 #include "game_view.h"
+#include "frame_pacing.h"
 #include "gl_util.h"
 #include "gl_window.h"
 #include "game_cursor.h"
@@ -890,7 +891,8 @@ int main(int argc, char **argv) {
 		game_icon::WindowIcon window_icon;
 		if (!shot) window_icon.set(win, world.data().dir());
 		auto cursor = shot ? app::GameCursor{} : app::activate_game_cursor(world.data().dir());
-		SDL_GL_SetSwapInterval(1);
+		if (SDL_GL_SetSwapInterval(1) < 0 && !shot)
+			fprintf(stderr, "VSync unavailable: %s\n", SDL_GetError());
 		if (shot) glu::offscreen(W, H);
 		view.init_gl();
 		view.follow_scene = true;
@@ -991,7 +993,7 @@ int main(int argc, char **argv) {
 			if (shot && netgame.state() == game::NetGame::State::Idle && !(app.current && app.current->wall_clock)) {
 				frame_ms = game::World::kFrameMs;
 				accum = 0;
-			} else if (accum >= game::World::kFrameMs) {
+			} else {
 				// Catch-up is bounded: a tick's cost grows with the time it advances, so making up
 				// a slow frame in the next one made that one slow too, and a seven-fighter match on a
 				// laptop spiralled into frames of 30 steps until the game stopped responding. Alone,
@@ -999,9 +1001,9 @@ int main(int argc, char **argv) {
 				// instead); in a network game up to 250 ms, and the clock sync makes up the rest.
 				const auto ns = netgame.state();
 				const bool networked = ns == game::NetGame::State::Hosting || ns == game::NetGame::State::Joined || ns == game::NetGame::State::Connecting;
-				const double cap = networked ? 250.0 : 100.0;
-				frame_ms = uint32_t(std::min(accum, cap));
-				accum = accum > cap ? 0 : accum - frame_ms;
+				const uint32_t cap = networked ? 250u : 100u;
+				// The visible window follows buffer swaps. Paced captures retain their original cadence.
+				frame_ms = app::take_frame_ms(accum, shot ? game::World::kFrameMs : 1u, cap);
 			}
 			if (frame_ms == 0) {
 				SDL_Delay(1);

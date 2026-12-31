@@ -17,6 +17,7 @@
 // stand-in pilot. Headless mode prints what the brains do, the session's on-screen messages
 // and which natives are still missing. Drag to orbit the camera, scroll to zoom, Esc to quit.
 #include <SDL.h>
+#include "frame_pacing.h"
 #include <chrono>
 #include <cstdlib>
 
@@ -209,6 +210,13 @@ int main(int argc, char **argv) {
 	try {
 		fprintf(stderr, "Loading game data from %s (this takes a while)...\n", data.c_str());
 		game::World world(data);
+		if (!shot && !headless) {
+			const auto started = std::chrono::steady_clock::now();
+			world.system_clock = [started] {
+				return uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+				    std::chrono::steady_clock::now() - started).count());
+			};
+		}
 		if (const char *seed = getenv("OPENBG_SEED")) game::crt_srand(uint32_t(strtoul(seed, nullptr, 0)));
 		// No front end: a match's rules display (which drives its loading) is up and authorised at once.
 		world.show_rules = [&world](game::GameObject *rules) {
@@ -825,7 +833,8 @@ int main(int argc, char **argv) {
 		SDL_Window *win = glu::create_gl_window(title.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, W, H,
 		                                        SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI | (shot ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN), &ctx);
 		if (!glu::load_gl()) throw std::runtime_error("OpenGL 4.1 is required; update your graphics driver");
-		SDL_GL_SetSwapInterval(1);
+		if (SDL_GL_SetSwapInterval(1) < 0 && !shot)
+			fprintf(stderr, "VSync unavailable: %s\n", SDL_GetError());
 		game_icon::WindowIcon window_icon;
 		if (!shot) window_icon.set(win, world.data().dir());
 		auto cursor = shot ? app::GameCursor{} : app::activate_game_cursor(world.data().dir());
@@ -878,18 +887,16 @@ int main(int argc, char **argv) {
 				world.input.evade = k[SDL_SCANCODE_LSHIFT];
 				world.input.duck = k[SDL_SCANCODE_C];
 			}
-			// DE_CWindow::Run: a frame once at least 20 ms of real time have passed, passing the scene
-			// all of it (World::tick; the fighters update every 16 ms of scene time within). A
-			// screenshot run passes exactly 20 ms a frame so it is repeatable.
+			// Buffer swaps pace the visible window. Fighter updates retain their own scene ticks.
+			// A screenshot run passes exactly 20 ms a frame so it is repeatable.
 			Uint64 now = SDL_GetPerformanceCounter();
 			accum += double(now - last) * 1000.0 / double(SDL_GetPerformanceFrequency());
 			last = now;
 			uint32_t frame_ms = 0;
 			if (shot) {
 				frame_ms = game::World::kFrameMs;
-			} else if (accum >= game::World::kFrameMs) {
-				frame_ms = uint32_t(std::min(accum, 2000.0));  // a stall: at most 2 s at once
-				accum = accum > 2000 ? 0 : accum - frame_ms;  // the leftover fraction carries over
+			} else {
+				frame_ms = app::take_frame_ms(accum, 1, 2000);  // a stall: at most 2 s at once
 			}
 			if (frame_ms == 0) {
 				SDL_Delay(1);
