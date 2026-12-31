@@ -787,6 +787,10 @@ void register_script_natives(World &w) {
 		r.noise = c.arg_object(0);
 		r.volume = c.arg<float>(1);
 		r.positional = false;
+		if (c.world.replay_sound.active) {
+			const auto *m=c.ex.current_method();
+			r.replay_leader_announcement=m && m->cm && m->cm->signature=="BAnnouncer:AnnounceInTheLead(int)";
+		}
 		if (r.noise && scene_audible(c.world, c.owner())) c.world.sound_requests.push_back(r);
 		c.ret_u32(0);
 	});

@@ -1227,7 +1227,10 @@ public:
 		show_overlay = false;
 		autodestroy = false;
 	}
-	void deactivated(AppManager &app) override { app.world.vcr_shown = false; }
+	void deactivated(AppManager &app) override {
+		app.world.vcr_shown = false;
+		app.world.replay_sound.reverse(false,app.world.system_ms());
+	}
 
 	// DE_CVCRRobot (0x35065760): in VCRUIManager.Fill (0.2..0.8 down the VCR rectangle) the
 	// transport buttons across the first 0.35 (DE_CAutoStackHorizontalRobot, spacing 0.1), the
@@ -1290,7 +1293,13 @@ public:
 		if (hide_ > 0) return;
 		float end = float(replay_end_ms(w));
 		if (end <= 0) return;
-		if (slider_ != last_slider_) w.passed_ms += double(end * slider_ - w.scene_ms());  // seek
+		if (slider_ != last_slider_) {
+			const double shift = double(end * slider_ - w.scene_ms());
+			if (shift != 0.) {
+				w.replay_sound.seek(now, shift < 0.);
+				w.passed_ms += shift;
+			}
+		}
 		slider_ = std::clamp(w.scene_ms() / end, 0.0f, 1.0f);
 		if (ff_) ff_ = 0, mode_ = mode_ != 1 ? 1 : 0;
 		if (rewind_) rewind_ = 0, mode_ = mode_ != 2 ? 2 : 0;
@@ -1304,6 +1313,7 @@ public:
 			speed = std::array<float, 4>{2, 4, 8, 16}[size_t(fast_index_)];
 			if (mode_ == 2) speed = -speed;
 		}
+		w.replay_sound.reverse(run && speed<0,now);
 		if (step_) step_ = 0, w.passed_ms += 50;
 		if (!run) {
 			w.time_scale = 0;
