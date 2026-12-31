@@ -25,6 +25,7 @@
 #include "image_io.h"
 #include "pilot.h"
 #include "script.h"
+#include "stock_inventory.h"
 #include "tournament.h"
 #include "validate.h"
 #include "vm/compiler.h"
@@ -606,7 +607,7 @@ static void help(const fs::path &data, const fs::path &tmp) {
 	ed::BaseData base(data);
 	auto paths = ed::base_help_paths(base);
 	printf("base Help topics: %zu\n", paths.size());
-	CHECK(paths.size() == 166);
+	CHECK(paths.size() == stock::inventory(data).help);
 	CHECK(std::count(paths.begin(), paths.end(), "6. HAR (Robot) Reference/Katana/Special Attacks/Razor Spin") == 1);
 	const fs::path path = tmp / "HelpMod.DEObjects";
 	auto proj = ed::Project::create(base, path);
