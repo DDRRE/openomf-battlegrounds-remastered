@@ -1642,6 +1642,39 @@ std::optional<std::array<float, 3>> ArenaRenderer::segment_point(const std::arra
 
 namespace {
 de::Image paint_image(const de::Image &src, const FighterRenderer::Paint &paint, bool reflection, const std::vector<de::Image> &scaled = {}, const std::vector<de::Image> &statics = {});
+
+void paint_ref_key(std::string &key, const de::ObjectRef &ref) {
+	key += std::to_string(ref.file ? ref.file->serial() : 0) + ":" + std::to_string(ref.index) + ";";
+}
+
+void append_paint_key(std::string &key, const FighterRenderer::Paint &paint) {
+	for (const auto &row : paint) key.append(reinterpret_cast<const char *>(row.data()), row.size() * sizeof(float));
+}
+
+std::string paint_texture_key(const de::ObjectRef &image, const FighterRenderer::Paint &paint,
+                              const std::string &scaled, const std::string &statics) {
+	std::string key;
+	paint_ref_key(key, image);
+	append_paint_key(key, paint);
+	return key + scaled + "|" + statics;
+}
+}
+
+void ActorMeshRenderer::remember_paint(std::string key, const de::Image &image, const std::vector<uint8_t> &rgba) {
+	constexpr size_t max_bytes = 16 * 1024 * 1024;
+	constexpr size_t max_images = 32;
+	if (rgba.size() > max_bytes || painted_.contains(key) ||
+	    std::ranges::find(ready_paint_, key, &PaintPixels::key) != ready_paint_.end()) return;
+	while (ready_paint_.size() == max_images || rgba.size() > max_bytes - ready_paint_bytes_) {
+		ready_paint_bytes_ -= ready_paint_.front().rgba.size();
+		ready_paint_.pop_front();
+	}
+	de::Image format;
+	format.width = image.width;
+	format.height = image.height;
+	format.adjust_level = image.adjust_level;
+	ready_paint_.push_back({std::move(key), std::move(format), rgba});
+	ready_paint_bytes_ += rgba.size();
 }
 
 void ActorMeshRenderer::draw(const de::World &data, const std::vector<Item> &actors, const float *vp, const float *eye) {
@@ -1662,11 +1695,6 @@ void ActorMeshRenderer::draw(const de::World &data, const std::vector<Item> &act
 	auto ref_key = [](std::string &out, const de::ObjectRef &r) {
 		char buf[48];
 		snprintf(buf, sizeof buf, "%p:%u;", static_cast<const void *>(r.file), r.index);
-		out += buf;
-	};
-	auto paint_key = [](std::string &out, const Paint &p) {
-		char buf[160];
-		snprintf(buf, sizeof buf, "%g,%g,%g,%g,%g,%g,%g,%g,%g;", p[0][0], p[0][1], p[0][2], p[1][0], p[1][1], p[1][2], p[2][0], p[2][1], p[2][2]);
 		out += buf;
 	};
 	for (size_t ai = 0; ai < actors.size(); ++ai) {
@@ -1700,9 +1728,11 @@ void ActorMeshRenderer::draw(const de::World &data, const std::vector<Item> &act
 				ref_key(key, manager);
 				ref_key(key, c->image);
 				if (c->paint) {
-					paint_key(key, *c->paint);
-					for (auto &sc : c->scaled) ref_key(key, sc);
-					for (auto &sc : c->statics) ref_key(key, sc);
+					key += 'P';
+					append_paint_key(key, *c->paint);
+					for (auto &sc : c->scaled) paint_ref_key(key, sc);
+					key += '/';
+					for (auto &sc : c->statics) paint_ref_key(key, sc);
 				}
 				chosen.emplace(std::make_pair(manager.file, manager.index), std::move(*c));
 			}
@@ -1724,13 +1754,20 @@ void ActorMeshRenderer::draw(const de::World &data, const std::vector<Item> &act
 					paint = paint_of(r);
 				}
 				if (!paint) return texture_of(textures_, r);
-				std::string pkey;
-				ref_key(pkey, r);
-				paint_key(pkey, *paint);
+				std::string scaled_key, static_key;
 				const std::vector<de::ObjectRef> none;
-				for (const de::ObjectRef &sc : scaled ? *scaled : none) ref_key(pkey, sc);
-				for (const de::ObjectRef &sc : statics ? *statics : none) ref_key(pkey, sc);
+				for (const auto &sc : scaled ? *scaled : none) paint_ref_key(scaled_key, sc);
+				for (const auto &st : statics ? *statics : none) paint_ref_key(static_key, st);
+				auto pkey = paint_texture_key(r, *paint, scaled_key, static_key);
 				if (auto pt = painted_.find(pkey); pt != painted_.end()) return pt->second;
+				auto ready = std::ranges::find(ready_paint_, pkey, &PaintPixels::key);
+				if (ready != ready_paint_.end()) {
+					GLuint texture = glu::texture_rgba(ready->format.width, ready->format.height, ready->rgba.data());
+					detail_texture(texture, ready->format);
+					ready_paint_bytes_ -= ready->rgba.size();
+					ready_paint_.erase(ready);
+					return painted_[std::move(pkey)] = texture;
+				}
 				std::vector<de::Image> scaled_images, static_images;
 				for (const de::ObjectRef &sc : scaled ? *scaled : none) {
 					try {
@@ -1984,6 +2021,8 @@ void FighterRenderer::load(const de::World &world, const de::ObjectsFile &f, con
 	// the filter's scaled list.
 	scaled_.clear();
 	static_.clear();
+	scaled_key_.clear();
+	static_key_.clear();
 	if (model != SIZE_MAX) {
 		std::vector<uint32_t> todo = de::ObjectsFile::children(f.object_links(objs[model]));
 		while (!todo.empty()) {
@@ -1991,7 +2030,9 @@ void FighterRenderer::load(const de::World &world, const de::ObjectsFile &f, con
 			todo.pop_back();
 			if (objs[i].class_path == "Image\\Standard" && (objs[i].name.rfind("RGBScaled", 0) == 0 || objs[i].name.rfind("RGBStatic", 0) == 0)) {
 				try {
-					(objs[i].name.rfind("RGBScaled", 0) == 0 ? scaled_ : static_).push_back(de::read_image(f, objs[i]));
+					const bool scaled = objs[i].name.starts_with("RGBScaled");
+					(scaled ? scaled_ : static_).push_back(de::read_image(f, objs[i]));
+					paint_ref_key(scaled ? scaled_key_ : static_key_, {&f, i});
 				} catch (const std::exception &) {
 				}
 			}
@@ -2014,14 +2055,14 @@ void FighterRenderer::draw_glow(const float *vp, const float *eye) {
 }
 
 // Painted once: an image is filtered only on its first decode (AssureUpdatedImage while +0x9c is 1).
-void FighterRenderer::set_paint(const Paint &p) {
+void FighterRenderer::set_paint(const Paint &p, ActorMeshRenderer *actor_meshes) {
 	if (painted_) return;
 	paint_ = p;
 	painted_ = true;
-	build();
+	build(actor_meshes);
 }
 
-void FighterRenderer::build() {
+void FighterRenderer::build(ActorMeshRenderer *actor_meshes) {
 	for (auto &b : batches_) {
 		glDeleteBuffers(1, &b.vbo);
 		glDeleteVertexArrays(1, &b.vao);
@@ -2031,7 +2072,7 @@ void FighterRenderer::build() {
 		glDeleteTextures(1, &t);
 	}
 	painted_textures_.clear();
-	auto tex = [this](const de::ObjectRef &r) -> GLuint {
+	auto tex = [this, actor_meshes](const de::ObjectRef &r) -> GLuint {
 		if (!r) return 0;
 		const std::string &name = r.info().name;
 		if (name.rfind("RGBMain", 0) != 0 && name.rfind("ReflectionMask", 0) != 0) return texture_of(textures_, r);
@@ -2042,6 +2083,8 @@ void FighterRenderer::build() {
 			auto img = de::read_image(*r.file, r.info());
 			if (!img.channels.empty()) {
 				auto px = paint_image(img, paint_, name == "ReflectionMask", scaled_, static_).rgba();
+				if (actor_meshes) actor_meshes->remember_paint(
+				    paint_texture_key(r, paint_, scaled_key_, static_key_), img, px);
 				t = glu::texture_rgba(img.width, img.height, px.data());
 				detail_texture(t, img);
 			}
