@@ -1305,6 +1305,7 @@ void register_session_natives(World &w) {
 		if (!sl) return;
 		sl->creature = c.arg_object(0);
 		if (sl->creature) {
+			net_fighter_owned(c.world, sl->creature, sl->index);
 			if (SessionState *s = S(c); s && !sl->creature->parent) c.world.root_session[sl->creature] = s->obj;
 			// The creature is in the scene now (its controller made, its scripts -- and its
 			// pilot's, HUD's... -- started, the fighter's entry at once as AssureActivated does);

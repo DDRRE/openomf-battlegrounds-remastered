@@ -30,7 +30,7 @@ struct Packer {
 	std::vector<uint8_t> data;
 	size_t pos = 0;
 	// DE_CLocalExecutorPacker: references as the object's handle, repacked when recorded.
-	bool local = false;
+	bool local = false, recording = false;
 	std::vector<std::pair<size_t, uint32_t>> refs;
 	void raw(const void *p, size_t n) { data.insert(data.end(), (const uint8_t *)p, (const uint8_t *)p + n); }
 	void u8(uint8_t v) { raw(&v, 1); }
@@ -108,6 +108,10 @@ constexpr size_t kLocalRef = 7;  // v1 chunk, size 5, kind 3, u32 handle
 struct StateManager {
 	GameObject *owner = nullptr;
 	std::string id;
+	// Recordings retain the engine's manager keys. On the wire a fighter
+	// and its dependent managers also identify their owning match slot.
+	std::string scoped_id;
+	const std::string &network_key() const { return scoped_id.empty() ? id : scoped_id; }
 	StateRecord *record = nullptr;
 	bool replay = false;       // +0x78
 	uint32_t applied = ~0u;    // +0x80
@@ -358,6 +362,35 @@ std::string build_id(World &w, GameObject &o) {
 	return {};
 }
 
+// Two players can choose an identical pilot and HAR. Their stock names,
+// GUIDs, and component GUIDs then coincide. Joining order, client ID,
+// local handles and spawn timestamps differ between machines. The session
+// slot survives out-of-order creation and input-device replacement.
+const GameObject *fighter_ancestor(const GameObject *o) {
+	for (unsigned n=0; o && n<128; ++n) {
+		if (o->fighter) return o;
+		o = o->component_owner && o->component_owner != o ? o->component_owner : o->parent;
+	}
+	return nullptr;
+}
+int owning_fighter_slot(World &w, const GameObject &o) {
+	auto *owner = fighter_ancestor(&o);
+	if (owner) {
+		for (const auto &s : w.sessions) {
+			if (s->ended) continue;
+			for (const auto &slot : s->slots)
+				if (slot->creature == owner) return slot->index;
+		}
+	}
+	return -1;
+}
+void scope_manager(World &w, StateManager &sm, int slot) {
+	if (slot<0 || sm.id.empty()) return;
+	sm.scoped_id = "FighterSlot/" + std::to_string(slot) + '\0' + sm.id;
+	if (std::getenv("OPENBG_NET_LIFETIME"))
+		fprintf(stderr,"[slot-key] frame %u slot %d manager %u name %s\n", w.frame(),slot,sm.server_id,sm.owner->name.c_str());
+}
+
 StateManager *manager_of(World &w, const GameObject *o) {
 	if (!o) return nullptr;
 	auto &m = rw(w).managers;
@@ -397,6 +430,7 @@ StateManager &join(World &w, GameObject &o) {
 		sm.authority = flags.authority, sm.significance = flags.significance;
 		sm.urgency = flags.urgency, sm.preload = flags.preload;
 		if (R.net == NetRole::Server) sm.server_id = ++R.next_id;
+		scope_manager(w, sm, owning_fighter_slot(w, o));
 	}
 	// An empty ID matches the first empty-ID record, so all such managers share one.
 	if (auto &rec = R.record; rec && flags.record) {
@@ -461,8 +495,9 @@ void add_element(World &w, Packer &p, uint32_t handle) {
 	Packer c;
 	c.u8(!o ? 2 : best ? 1 : 0);
 	if (best) {
-		c.u32(uint32_t(best->id.size()));
-		c.raw(best->id.data(), best->id.size());
+		const auto &key = p.recording ? best->id : best->network_key();
+		c.u32(uint32_t(key.size()));
+		c.raw(key.data(), key.size());
 	}
 	p.u8(1);
 	p.u8(uint8_t(c.data.size()));
@@ -485,7 +520,7 @@ uint32_t extract_element(World &w, Packer &p) {
 		std::string id(b.begin(), b.end());
 		uint64_t newest = 0;
 		for (auto &[h, sm] : rw(w).managers) {
-			if (sm.connected && sm.id == id && w.object(h) == sm.owner && sm.joined > newest) newest = sm.joined, found = h;
+			if (sm.connected && sm.network_key() == id && w.object(h) == sm.owner && sm.joined > newest) newest = sm.joined, found = h;
 		}
 	}
 	p.pos = end;
@@ -971,8 +1006,9 @@ void unpack_state(World &w, Packer &p, GameObject &o, uint32_t t) {
 
 // DE_CCreature::RepackState (Creature 0x15015380): the bytes as they are, references as the newest
 // manager ID of their object now, a fighter's physics through RepackState.
-std::vector<uint8_t> repack_state(World &w, const LocalState &ls, bool got_hit) {
+std::vector<uint8_t> repack_state(World &w, const LocalState &ls, bool got_hit, bool recording = false) {
 	Packer out, src;
+	out.recording = recording;
 	src.data = ls.bytes;
 	size_t pos = 0;
 	auto copy_to = [&](size_t end) {
@@ -1009,7 +1045,7 @@ void record_state(World &w, StateRecord &rec, const LocalState &ls) {
 		w.log.push_back("Object is dead while a state is still being recorded.");
 		return;
 	}
-	rec.states.emplace_back(ls.time, repack_state(w, ls, first->owner->fighter && first->got_hit));
+	rec.states.emplace_back(ls.time, repack_state(w, ls, first->owner->fighter && first->got_hit, true));
 }
 
 // DE_CStateManager::CleanOldStates (Core 0x701b1c90): all of them, or those older than the
@@ -2018,6 +2054,17 @@ void join_session_managers(World &w) {
 	}
 }
 
+// Use one lookup for immediate and early link messages. Assigning a
+// delayed message to every equal key can alias objects across a respawn.
+StateManager *manager_for_link(World &w, const std::string &key) {
+	StateManager *best = nullptr;
+	for (auto &[h,sm] : rw(w).managers) {
+		if (!sm.net || !sm.connected || sm.network_key() != key || w.object(h) != sm.owner) continue;
+		if (!best || sm.joined > best->joined) best = &sm;
+	}
+	return best;
+}
+
 void net_update(World &w) {
 	auto &R = rw(w);
 	if (w.sessions.empty()) return;
@@ -2027,11 +2074,10 @@ void net_update(World &w) {
 	}
 	join_session_managers(w);
 	for (auto it = R.links.begin(); it != R.links.end();) {
-		bool found = false;
-		for (auto &[h, sm] : R.managers) {
-			if (sm.net && sm.id == it->second) sm.server_id = it->first, found = true;
-		}
-		it = found ? R.links.erase(it) : std::next(it);
+		if (auto *sm = manager_for_link(w, it->second)) {
+			sm->server_id = it->first;
+			it = R.links.erase(it);
+		} else ++it;
 	}
 	// IsMaster: a creature's executors run their `master` code only where it is controlled.
 	for (Brain *b : w.brains()) {
@@ -2066,6 +2112,17 @@ void net_fixups(World &w) {
 
 }  // namespace
 
+// Stats can register during construction, before OwnCreature puts the
+// fighter in its slot. Give those managers the same scope before the
+// session can advertise them. Later children get scoped at join().
+void net_fighter_owned(World &w, const GameObject *fighter, int slot) {
+	if (!fighter || !fighter->fighter || rw(w).net==NetRole::None) return;
+	for (auto &[handle,sm] : rw(w).managers) {
+		if (!sm.net || w.object(handle)!=sm.owner || fighter_ancestor(sm.owner)!=fighter) continue;
+		scope_manager(w,sm,slot);
+	}
+}
+
 void net_managers_begin(World &w, NetRole role, SessionState *s) {
 	auto &R = rw(w);
 	R.net = role;
@@ -2086,17 +2143,14 @@ NetCounters &net_counters(World &w) { return rw(w).counters; }
 std::vector<NetManager> net_managers(World &w) {
 	std::vector<NetManager> out;
 	for (auto &[h, sm] : rw(w).managers) {
-		if (sm.net && sm.connected && w.object(h) == sm.owner) out.push_back({sm.owner, sm.id, sm.server_id, sm.up, sm.down, sm.urgency, sm.preload});
+		if (sm.net && sm.connected && w.object(h) == sm.owner) out.push_back({sm.owner, sm.network_key(), sm.server_id, sm.up, sm.down, sm.urgency, sm.preload});
 	}
 	return out;
 }
 
 bool net_link(World &w, uint32_t server_id, const std::string &id) {
 	auto &R = rw(w);
-	StateManager *best = nullptr;
-	for (auto &[h, sm] : R.managers) {
-		if (sm.net && sm.id == id && (!best || sm.joined > best->joined)) best = &sm;
-	}
+	StateManager *best = manager_for_link(w, id);
 	if (!best) {
 		R.links[server_id] = id;
 		return false;

@@ -23,7 +23,7 @@ class World;
 
 namespace game {
 
-constexpr uint16_t kNetProtocol = 3;  // ours; the original's handshake carried 10
+constexpr uint16_t kNetProtocol = 4;  // fighter references include the owning session slot
 const char *net_engine_version();
 // MD5 over every data file's table of contents and the contents of everything but its media.
 std::array<uint8_t, 16> net_data_hash(const de::World &data);
