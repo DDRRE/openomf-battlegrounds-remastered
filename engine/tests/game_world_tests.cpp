@@ -8,6 +8,7 @@
 #include "game/session.h"
 #include "de/objects_model.h"
 #include "game/forces.h"
+#include "game/replay.h"
 #include "game/runtime.h"
 
 namespace {
@@ -443,6 +444,23 @@ void test_joystick_orientation(game::World &w) {
 	w.destroy(observer_pad);
 }
 
+void test_hit_evade_interrupt() {
+	game::GameObject fighter;
+	fighter.fighter = true;
+	vm::CompiledMethod fall{}, evade{};
+	fall.name = "Fall(byte)";
+	fall.signature = "BFighter:StandardGetHit.FlyingFall(byte)";
+	evade.name = "HitEvade(byte)";
+	evade.signature = "BFighter:AirHitEvade(byte)";
+	check(game::can_state_interrupt(fighter, fall, evade), "fall can be interrupted by the 2.151 hit evade");
+	evade.name = "HitEvade(byte,bool)";
+	evade.signature = "BFighter:AirHitEvade(byte,bool)";
+	check(game::can_state_interrupt(fighter, fall, evade), "fall can be interrupted by the 2.172 hit evade");
+	evade.name = "HitEvade(byte,float)";
+	evade.signature = "BFighter:AirHitEvade(byte,float)";
+	check(!game::can_state_interrupt(fighter, fall, evade), "fall cannot be interrupted by an unrelated overload");
+}
+
 }  // namespace
 
 int main() {
@@ -460,6 +478,7 @@ int main() {
 		test_local_input_clock(dir);
 		test_landing_probe(w);
 		test_joystick_orientation(w);
+		test_hit_evade_interrupt();
 	}
 	printf("%s (%d failures)\n", failures ? "FAIL" : "OK", failures);
 	return failures != 0;
