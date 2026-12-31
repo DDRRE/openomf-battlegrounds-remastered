@@ -1334,12 +1334,20 @@ int main(int argc, char **argv) {
 				game::ui::UIPtr page = app.current;
 				if (page->gui) page->gui->paint(items);
 				page->draw(app, items);
-				if (page->gui) page->gui->paint_over(items);
+				const bool settings = page->gui && page->gui->directional_dialog();
+				if (page->gui && !settings) page->gui->paint_over(items);
 				draw_items(items);
 				for (auto &c : app.current->controls) {
 					overlay.label(c.text, (c.left + c.right) / 2, (c.top + c.bottom) / 2, 16.0f / 600.0f, white, vpt.w, vpt.h);
 					const float cover[4] = {0, 0, 0, 0.5f};
 					if (c.read_only) overlay.rect(c.left, c.top, c.right, c.bottom, cover, vpt.w, vpt.h);
+				}
+				if (settings) {
+					// The page's 3D button labels are drawn separately. The modal
+					// panel must cover those labels along with the volume sliders.
+					items.clear();
+					page->gui->paint_over(items);
+					draw_items(items);
 				}
 			}
 			// The doors close over the page's controls, which are 3D controls behind them in the original.
