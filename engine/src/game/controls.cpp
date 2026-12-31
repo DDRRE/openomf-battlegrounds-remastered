@@ -193,6 +193,15 @@ void Painter::image(const de::ObjectRef &img, float x0, float y0, float x1, floa
 	finish(d);
 }
 
+void Painter::texture(uint32_t handle, float x0, float y0, float x1, float y1) {
+	if (!handle || x1 <= x0 || y1 <= y0) return;
+	DrawItem d;
+	d.kind = DrawItem::Texture;
+	d.render_target = handle;
+	d.x0 = x0 / w_, d.y0 = y0 / h_, d.x1 = x1 / w_, d.y1 = y1 / h_;
+	finish(d);
+}
+
 // ---- Ctl ----
 
 void Ctl::destroy() {
@@ -1163,6 +1172,7 @@ bool Dialog::key(int sym) {
 		return nullptr;
 	};
 	if (Button *b = find(this)) b->click();
+	else if (sym == kKeyEscape && on_close) on_close();
 	return true;
 }
 
@@ -1301,6 +1311,7 @@ void Gui::confirm(const std::string &title, const std::string &text, std::functi
 		auto *b = body->add<Button>(label, Button::Push);
 		b->from_right = x, b->len_x = vx(80), b->from_bottom = vy(5), b->len_y = row;
 		b->on_click = [finish, yes = yes] { finish(yes); };
+		if (!yes) set_focus(b);
 		x += vx(80) + vx(5);
 	}
 }

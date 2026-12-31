@@ -52,6 +52,9 @@
 #include "game/ui.h"
 #include "audio.h"
 #include "game_view.h"
+#ifdef OPENBG_AUDIO_EXTENSIONS
+#include "audio_panel.h"
+#endif
 #include "gl_util.h"
 #include "gl_window.h"
 #include "overlay.h"
@@ -807,7 +810,8 @@ int main(int argc, char **argv) {
 				}
 				test_switches(fr);
 				net_trace(fr);
-				offline->play_requests(world, view.player ? view.ear() : ear);
+				offline->play_requests(world, view.player ? view.ear() : ear,
+					view.player && netgame.state()==game::NetGame::State::Idle ? view.player->actor->handle : 0);
 				if (recording) {
 					offline->update_music(world);
 					audio_carry += 44100.0 * world.frame_ms() / 1000.0;
@@ -882,6 +886,18 @@ int main(int argc, char **argv) {
 		overlay.load(world.data());
 		audio::Mixer mixer;
 		if (!shot && !mixer.open()) fprintf(stderr, "no audio device: %s\n", SDL_GetError());
+		const bool record_shot = shot && getenv("OPENBG_RECORD_AUDIO");
+		if (record_shot) mixer.open_offline(44100);
+#ifdef OPENBG_AUDIO_EXTENSIONS
+		audio::ABBinding audio_ab;
+		audio_ab.load(app.registry_string(audio::ABBinding::registry_key));
+		const GLuint audio_badge = audio::attach_options(app, mixer.audio_settings(),audio_ab);
+		Uint32 audio_ab_until=0;
+#endif
+		double shot_audio_carry=0;
+		auto fighting=[&] {
+			return !app.current && !app.next && app.notifications.empty() && world.session && !world.relative_mouse;
+		};
 		// Render ticks pass real time even while the scene is autopaused (the renderer's clock).
 		world.render_ticks_per_frame = false;
 		auto gui_only = [](const game::GameObject *o) { return game::in_gui(*o) && game::gui_view(*o) == 0; };
@@ -902,11 +918,51 @@ int main(int argc, char **argv) {
 		listener.t = {0.5f, 0.5f / aspect, cam_d};
 
 		bool running = true, ui_begun = false;
+		const char *marker_setting=std::getenv("OPENBG_AUDIO_MARK_KEY");
+		const auto configured_marker=marker_setting ? SDL_GetKeyFromName(marker_setting) : SDLK_UNKNOWN;
+		const auto marker_key=configured_marker==SDLK_UNKNOWN ? SDLK_m : configured_marker;
+		const auto marker_scancode=SDL_GetScancodeFromKey(marker_key);
+		unsigned audio_mark = 0;
+		Uint32 audio_mark_until = 0;
 		double accum = 0;
 		Uint64 last = SDL_GetPerformanceCounter(), last_render = last;
 		for (int fr = 0; running;) {
 			SDL_Event e;
 			while (SDL_PollEvent(&e)) {
+				if (e.type==SDL_KEYDOWN && !e.key.repeat && e.key.keysym.sym==SDLK_F2 &&
+				    (e.key.keysym.mod & KMOD_CTRL) && (fighting() || (app.current &&
+				    (app.current->name=="InGameMenu" || app.current->name=="Options"))) && app.request_audio_tuner()) continue;
+				if (mixer.marks_enabled() && e.type==SDL_KEYDOWN && e.key.keysym.sym==marker_key &&
+				    !(e.key.keysym.mod & (KMOD_CTRL | KMOD_ALT | KMOD_GUI)) &&
+				    (fighting() || (app.current && app.current->name=="Options" && app.current->gui &&
+				                    app.current->gui->directional_dialog()))) {
+					if (!e.key.repeat) {
+						audio_mark=mixer.mark(world);
+						audio_mark_until=SDL_GetTicks()+1800;
+					}
+					continue;
+				}
+#ifdef OPENBG_AUDIO_EXTENSIONS
+				if ((e.type==SDL_KEYDOWN || e.type==SDL_KEYUP) && audio_ab.matches(e.key)) {
+					if (e.type==SDL_KEYDOWN && !e.key.repeat && mixer.toggle_effect())
+						audio_ab_until=SDL_GetTicks()+1800;
+					continue;
+				}
+#endif
+				if (app.current && app.current->gui && app.current->gui->directional_dialog()) {
+					auto &gui = *app.current->gui;
+					if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
+					    e.window.event == SDL_WINDOWEVENT_MINIMIZED)) gui.key(SDLK_ESCAPE);
+					if (e.type == SDL_KEYDOWN && app.notifications.empty()) {
+						const auto sym = e.key.keysym.sym;
+						if (!e.key.repeat || sym == SDLK_UP || sym == SDLK_DOWN ||
+						    sym == SDLK_LEFT || sym == SDLK_RIGHT) gui.key(sym);
+						continue;
+					}
+				}
+				if (e.type == SDL_KEYDOWN && e.key.repeat && app.current && app.current->name == "Options" &&
+				    app.extend_audio && (e.key.keysym.sym == SDLK_ESCAPE || e.key.keysym.sym == SDLK_RETURN ||
+				    e.key.keysym.sym == SDLK_KP_ENTER || e.key.keysym.sym == SDLK_x)) continue;
 				if (e.type == SDL_QUIT) {
 					// The window was closed (its close button, Alt+F4, or Windows asked): say so, so a quit
 					// is not taken for a crash.
@@ -1019,6 +1075,7 @@ int main(int argc, char **argv) {
 				const Uint8 *k = SDL_GetKeyboardState(nullptr);
 				for (size_t i = 0; i < std::size(fields) && i < game::ui::AppManager::actions().size(); ++i) {
 					int sc = app.binding(i);
+					if (mixer.marks_enabled() && sc==marker_scancode) continue;
 					if (sc > 0 && sc < SDL_NUM_SCANCODES && k[sc]) world.input.*fields[i] = true;
 				}
 			}
@@ -1066,8 +1123,15 @@ int main(int argc, char **argv) {
 			++fr;
 			static const int state_every = getenv("OPENBG_DEBUG_STATE") ? std::max(1, atoi(getenv("OPENBG_DEBUG_STATE"))) : 0;
 			if (state_every && fr % state_every == 0) print_state(world, fr);
-			mixer.play_requests(world, view.player ? view.ear() : listener);
+			mixer.play_requests(world, view.player ? view.ear() : listener,
+					view.player && netgame.state()==game::NetGame::State::Idle ? view.player->actor->handle : 0);
 			mixer.update_music(world);
+			if (record_shot) {
+				shot_audio_carry+=44100.0*world.frame_ms()/1000.0;
+				const int count=int(shot_audio_carry);
+				shot_audio_carry-=count;
+				mixer.pump(count);
+			}
 			{
 				Uint64 t = SDL_GetPerformanceCounter();
 				float ms = shot ? float(game::World::kFrameMs) : float(double(t - last_render) * 1000.0 / double(SDL_GetPerformanceFrequency()));
@@ -1256,6 +1320,8 @@ int main(int argc, char **argv) {
 					if (d.kind == game::ui::DrawItem::Quad) overlay.quad4(d.pts, d.cols, vpt.w, vpt.h);
 					else if (d.kind == game::ui::DrawItem::Text && d.cell) overlay.label_cell(d.text, d.x0, d.y0, d.size, d.rgba, vpt.w, vpt.h, d.centered);
 					else if (d.kind == game::ui::DrawItem::Rect) overlay.rect(d.x0, d.y0, d.x1, d.y1, d.rgba, vpt.w, vpt.h);
+					else if (d.kind == game::ui::DrawItem::Texture)
+						overlay.texture_rect(d.render_target, d.x0, d.y0, d.x1, d.y1, vpt.w, vpt.h);
 					else if (d.kind == game::ui::DrawItem::Image && d.render_target) {
 						if (auto it = render_targets.find(d.render_target); it != render_targets.end()) overlay.texture_rect(it->second.tex, d.x0, d.y0, d.x1, d.y1, vpt.w, vpt.h);
 					} else if (d.kind == game::ui::DrawItem::Image) overlay.image_rect(d.image, d.x0, d.y0, d.x1, d.y1, vpt.w, vpt.h, d.rgba);
@@ -1288,6 +1354,18 @@ int main(int argc, char **argv) {
 				draw_items(items);
 			}
 			glViewport(0, 0, dw, dh);
+			if (audio_mark_until && !SDL_TICKS_PASSED(SDL_GetTicks(),audio_mark_until)) {
+				const float pale[4]={.85f,.98f,1.f,1.f};
+				overlay.label(audio_mark ? "Audio mark " + std::to_string(audio_mark) : "Audio mark could not be saved",
+				              .5f,.13f,.021f,pale,dw,dh);
+			}
+#ifdef OPENBG_AUDIO_EXTENSIONS
+			if (audio_ab_until && !SDL_TICKS_PASSED(SDL_GetTicks(),audio_ab_until)) {
+				const float pale[4]={.85f,.98f,1.f,1.f};
+				overlay.label(mixer.effect_enabled() ? "A  Effect on" : "B  Original mix",
+				              .5f,.17f,.021f,pale,dw,dh);
+			}
+#endif
 			// The VCR's Snapshot (TakeScreenShot): the drawn frame, saved to the Pictures folder.
 			if (app.snapshot_requested) {
 				app.snapshot_requested = false;
@@ -1338,6 +1416,10 @@ int main(int argc, char **argv) {
 			}
 			SDL_GL_SwapWindow(win);
 		}
+#ifdef OPENBG_AUDIO_EXTENSIONS
+		app.extend_audio = {};
+		if (audio_badge) glDeleteTextures(1, &audio_badge);
+#endif
 		SDL_GL_DeleteContext(ctx);
 		SDL_DestroyWindow(win);
 		SDL_Quit();

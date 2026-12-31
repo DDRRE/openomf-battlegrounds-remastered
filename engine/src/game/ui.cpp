@@ -677,8 +677,19 @@ public:
 			app.set_last();
 			return;
 		}
-		if (&c == open_) return;
+		if (&c == open_) {
+			if (&c == audio_ && app.extend_audio) gui->key('x');
+			return;
+		}
 		open(app, &c);
+	}
+	bool key(AppManager &app, int sym) override {
+		return sym == 'x' && app.extend_audio && open_ && open_ == audio_ && gui && gui->key(sym);
+	}
+	void open_tuner(AppManager &app) {
+		if (!audio_ || !gui || gui->modal() || !app.extend_audio) return;
+		if (open_!=audio_) click(app,*audio_);
+		gui->key('x');
 	}
 	// The robot's teardown (0x35060b00) destroys the panel without applying it.
 	void deactivated(AppManager &) override { close_panel(); }
@@ -688,6 +699,7 @@ public:
 
 private:
 	void close_panel() {
+		audio_rows.clear();
 		on_apply_ = nullptr;
 		on_update_ = nullptr;
 		open_ = nullptr;
@@ -754,6 +766,7 @@ private:
 			Ctl *r = body->add<Ctl>()->scale(0, top, 1, top + 0.2f);
 			r->add<Ctl>()->scale(0, 0, 0.45f, 0.5f)->add<Text>(label, g.vy(16), theme::kText, 0);
 			auto *s = r->add<Slider>(value);
+			audio_rows.push_back(s);
 			s->scale(0.16f, 0.5f, 0.84f, 0.9f);
 			auto *v = r->add<Ctl>()->scale(0.85f, 0.5f, 1, 1)->add<Text>("0", g.vy(16), Rgba{1, 1, 0, 1}, 0);
 			// InternalSetValue (0x3505e740), display mode 0.
@@ -767,6 +780,10 @@ private:
 		};
 		row("Music Volume", 0, &st->music, "Audio\\Music Volume", &World::music_volume);
 		row("Sound Volume", 0.2f, &st->sfx, "Audio\\SFX Volume", &World::sfx_volume);
+		if (app.extend_audio) {
+			auto *extra = app.extend_audio(*body->add<Ctl>()->scale(0, 0.44f, 1, 1));
+			if (extra) audio_rows.push_back(extra);
+		}
 		on_apply_ = [&app, st] {
 			app.world.music_volume = st->music, app.world.sfx_volume = st->sfx;
 			app.set_registry_string("Audio\\Music Volume", std::to_string(st->music));
@@ -1227,7 +1244,10 @@ public:
 		show_overlay = false;
 		autodestroy = false;
 	}
-	void deactivated(AppManager &app) override { app.world.vcr_shown = false; }
+	void deactivated(AppManager &app) override {
+		app.world.vcr_shown = false;
+		app.world.replay_sound.reverse(false,app.world.system_ms());
+	}
 
 	// DE_CVCRRobot (0x35065760): in VCRUIManager.Fill (0.2..0.8 down the VCR rectangle) the
 	// transport buttons across the first 0.35 (DE_CAutoStackHorizontalRobot, spacing 0.1), the
@@ -1290,7 +1310,13 @@ public:
 		if (hide_ > 0) return;
 		float end = float(replay_end_ms(w));
 		if (end <= 0) return;
-		if (slider_ != last_slider_) w.passed_ms += double(end * slider_ - w.scene_ms());  // seek
+		if (slider_ != last_slider_) {
+			const double shift = double(end * slider_ - w.scene_ms());
+			if (shift != 0.) {
+				w.replay_sound.seek(now, shift < 0.);
+				w.passed_ms += shift;
+			}
+		}
 		slider_ = std::clamp(w.scene_ms() / end, 0.0f, 1.0f);
 		if (ff_) ff_ = 0, mode_ = mode_ != 1 ? 1 : 0;
 		if (rewind_) rewind_ = 0, mode_ = mode_ != 2 ? 2 : 0;
@@ -1304,6 +1330,7 @@ public:
 			speed = std::array<float, 4>{2, 4, 8, 16}[size_t(fast_index_)];
 			if (mode_ == 2) speed = -speed;
 		}
+		w.replay_sound.reverse(run && speed<0,now);
 		if (step_) step_ = 0, w.passed_ms += 50;
 		if (!run) {
 			w.time_scale = 0;
@@ -3051,6 +3078,14 @@ void AppManager::transition_ui() {
 	set_active(transition, false);
 }
 
+bool AppManager::request_audio_tuner() {
+	if (!extend_audio || next || transition_state || page_finished || !notifications.empty()) return false;
+	auto options=options_menu();
+	if (current!=options) set_next(options,true);
+	audio_tuner_requested_=true;
+	return true;
+}
+
 // UpdateUI (Core 0x201a1720), then DE_COMF2Manager::ObjUpdate's way back to the main menu.
 void AppManager::update() {
 	if (frames_to_wait > 0) {
@@ -3088,6 +3123,11 @@ void AppManager::update() {
 		}
 	}
 	if (!(has_local_session && has_local_session()) && !current && !next && transition_state == 0) set_next(main_menu(), true);
+	if (audio_tuner_requested_ && !next && transition_state==0) {
+		audio_tuner_requested_=false;
+		if (current && current==options_menu_ && current->activated && notifications.empty())
+			static_cast<OptionsMenu *>(current.get())->open_tuner(*this);
+	}
 }
 
 // DE_COMF2Manager::MenuSelect (OMF 0x350151d0).

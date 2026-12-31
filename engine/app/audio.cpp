@@ -1,12 +1,21 @@
 #include "audio.h"
+#ifdef OPENBG_AUDIO_EXTENSIONS
+#include "openbg_audience.h"
+#endif
 #include "openbg_audio_v1.h"
 #include "openbg_surround_v1.h"
 #include <cstring>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <limits>
+#include <sstream>
 
 #include "game/music.h"
 #include "game/session.h"
@@ -16,6 +25,10 @@ namespace {
 int requested_channels() {
 	const char *layout=std::getenv("OPENBG_AUDIO_CHANNELS");
 	return layout && std::strcmp(layout,"8")==0 ? 8 : 2;
+}
+bool audio_marks_requested() {
+	const char *setting=std::getenv("OPENBG_AUDIO_MARKS");
+	return setting && std::strcmp(setting,"1")==0;
 }
 // Optional shared margin for conversion to a different device rate.
 // Preserve the stereo path, including fallback, and never boost.
@@ -29,26 +42,41 @@ float output_gain(int channels) {
 	if (std::getenv("OPENBG_AUDIO_LOG")) fprintf(stderr,"[audio] 7.1 output margin %.2f dB\n",db);
 	return std::pow(10.f,-db/20.f);
 }
-// Keep the stereo program intact on FL/FR. Scale only the spatial mix
-// when the combined signal would overload a channel, linked across all eight.
+// Keep the stereo program intact on FL/FR. Use one smooth knee across all
+// spatial channels so a loud contact cannot flatten a peak at the ceiling.
 void join71(float *spatial,const float *program,int frames) {
 	for(int i=0;i<frames;++i) {
 		float *s=spatial+8*i;
 		const float *p=program+2*i;
-		float scale=1;
+		float demand=0.f;
 		for(int c=0;c<8;++c) {
 			if(s[c]==0) continue;
 			const float base=c<2?p[c]:0.f;
-			const float room=std::max(0.f,.9999f-(s[c]>0 ? base : -base));
-			if(std::abs(s[c])>room) scale=std::min(scale,room/std::abs(s[c]));
+			const float room=.9999f-(s[c]>0 ? base : -base);
+			if (room<=0.f) { demand=std::numeric_limits<float>::infinity(); break; }
+			demand=std::max(demand,std::abs(s[c])/room);
 		}
+		constexpr float knee=.90f;
+		const float beyond=demand-knee;
+		const float scale=demand<=knee ? 1.f : (1.f-(1.f-knee)*(1.f-knee)/(1.f-knee+beyond))/demand;
 		for(int c=0;c<8;++c) s[c]=(c<2?p[c]:0.f)+scale*s[c];
 	}
 }
 }  // namespace
 
+#ifdef OPENBG_AUDIO_EXTENSIONS
+void Mixer::open_effect() {
+	effect_.open(rate_,channels_);
+	if (effect_.active()) bypass_=std::make_unique<BypassMix<block_>>(std::min(effect_.music_delay(),unsigned(rate_)*2));
+	if (effect_.contact_active()) contacts_=std::make_unique<ContactMix>(rate_);
+	const char *refresh=std::getenv("OPENBG_REFRESH_REFLECTIONS");
+	refresh_reflections_=effect_.active() && refresh && std::strcmp(refresh,"1")==0;
+}
+#endif
+
 bool Mixer::open(bool output) {
 	output_=output;
+	marks_=output && audio_marks_requested();
 	if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return false;
 	SDL_AudioSpec want{}, have{};
 	want.freq = 44100;
@@ -71,7 +99,7 @@ bool Mixer::open(bool output) {
 	if(channels_==8) program_=std::make_unique<float[]>(block_*2);
 	if(std::getenv("OPENBG_AUDIO_LOG")) fprintf(stderr,"[audio] device requested %d obtained %d rate %d\n",requested_channels(),channels_,rate_);
 #ifdef OPENBG_AUDIO_EXTENSIONS
-	if (output_) effect_.open(rate_,channels_);
+	if (output_) open_effect();
 #endif
 	if (const char *rec = getenv("OPENBG_RECORD_AUDIO")) record_ = fopen(rec, "wb");
 	if (!getenv("OPENBG_NO_MUSIC")) {
@@ -85,12 +113,13 @@ bool Mixer::open(bool output) {
 void Mixer::open_offline(int rate) {
 	rate_ = rate;
 	offline_ = true;
+	marks_=audio_marks_requested();
 	channels_=requested_channels();
 	output_gain_=output_gain(channels_);
 	if(channels_==8) program_=std::make_unique<float[]>(block_*2);
 	if(std::getenv("OPENBG_AUDIO_LOG")) fprintf(stderr,"[audio] offline requested %d obtained %d rate %d\n",requested_channels(),channels_,rate_);
 #ifdef OPENBG_AUDIO_EXTENSIONS
-	effect_.open(rate_,channels_);
+	open_effect();
 #endif
 	if (const char *rec = getenv("OPENBG_RECORD_AUDIO")) record_ = fopen(rec, "wb");
 	if (!getenv("OPENBG_NO_MUSIC")) {
@@ -107,6 +136,18 @@ void Mixer::pump(int frames) {
 Mixer::~Mixer() {
 	if (dev_) SDL_CloseAudioDevice(dev_);  // before the music player goes
 	if (record_) fclose(record_);
+#ifdef OPENBG_AUDIO_EXTENSIONS
+	if (refresh_reflections_ && std::getenv("OPENBG_AUDIO_LOG"))
+		fprintf(stderr,"[audio-space] refreshes %llu max_prepare_us %llu\n",
+			static_cast<unsigned long long>(reflection_refreshes_),static_cast<unsigned long long>(reflection_refresh_max_us_));
+	if (contacts_ && std::getenv("OPENBG_AUDIO_LOG")) {
+		fprintf(stderr,"[audio-contact] landed %llu received %llu bed_frames %llu comfort_frames %llu\n",
+			static_cast<unsigned long long>(contacts_->landed),
+			static_cast<unsigned long long>(contacts_->received),
+			static_cast<unsigned long long>(contacts_->applied),
+			static_cast<unsigned long long>(contacts_->shaped));
+	}
+#endif
 }
 
 void Mixer::callback(void *self, Uint8 *stream, int len) {
@@ -125,31 +166,116 @@ void Mixer::mix_voice(Voice &v, float *out, int frames,float *spatial) {
 	const auto &s = *v.sound;
 	const size_t n = s.samples.size() / size_t(std::max(1, s.channels));
 	const uint64_t end = uint64_t(n) << kFracBits;
-	if (!out || v.silent) {
+	if (!out || v.silent || (v.replay_discard && !v.replay_fade)) {
 		v.pos += v.step * uint64_t(frames);
 		if (v.loop && end) v.pos %= end;
 	} else {
+#ifdef OPENBG_AUDIO_EXTENSIONS
+		const float direct = v.landed_impact || v.other_impact ? std::hypot(v.left,v.right) : 0.f;
+		const float emphasis = direct>0.f ? std::max(direct,v.contact_floor)/direct : 1.f;
+		const bool grouped=v.audience || v.cue.role;
+		const float dry_left=grouped ? v.dry_left : v.left, dry_right=grouped ? v.dry_right : v.right;
+		const bool dry_positional=spatial && (grouped ? v.dry_positional71 : v.positional71) && s.channels==1 && !v.on_camera;
+		float *dry_program=bypass_ ? bypass_->stereo(channels_) : nullptr;
+#endif
 		int i=0;
 		for (; i < frames && v.pos < end; ++i) {
 			size_t k = size_t(v.pos >> kFracBits);
 			float frac = float(v.pos & ((uint64_t(1) << kFracBits) - 1)) / 4294967296.0f;
-			auto at = [&](size_t f, int ch) {
+			auto at = [&](size_t f, int ch, [[maybe_unused]] bool conditioned) {
 				if (f >= n) {
 					if (!v.loop) return 0.0f;
 					f %= n;
 				}
+#ifdef OPENBG_AUDIO_EXTENSIONS
+				if (conditioned && v.cue.samples) return float(v.cue.samples[f])/32768.f;
+#endif
 				return float(s.samples[f * size_t(s.channels) + size_t(ch)]) / 32768.0f;
 			};
 			// The same 4-point Hermite as the music's conversion (dmusic Synth.c, FINDINGS 154).
-			auto hermite = [&](int ch) {
-				float y0 = k ? at(k - 1, ch) : 0.0f, y1 = at(k, ch), y2 = at(k + 1, ch), y3 = at(k + 2, ch);
+			auto hermite = [&](int ch,bool conditioned=true) {
+				float y0 = k ? at(k-1,ch,conditioned) : 0.0f, y1 = at(k,ch,conditioned),
+				      y2 = at(k+1,ch,conditioned), y3 = at(k+2,ch,conditioned);
 				float c1 = 0.5f * (y2 - y0), c2 = y0 - 2.5f * y1 + 2 * y2 - 0.5f * y3, c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
 				return ((c3 * frac + c2) * frac + c1) * frac + y1;
 			};
 			float l = hermite(0);
 			float r = s.channels > 1 ? hermite(1) : l;
+			float fade=1.f;
+            if (v.replay_discard) {
+                fade=float(v.replay_fade)/std::max(1,rate_/200);
+                if (v.replay_fade) --v.replay_fade;
+                l*=fade; r*=fade;
+            }
 #ifdef OPENBG_AUDIO_EXTENSIONS
-			if (v.send) effect_.mono[i]=l;
+			if (dry_program) {
+				const float dry_l=v.cue.samples ? hermite(0,false)*fade : l;
+				const float dry_r=v.cue.samples ? dry_l : r;
+				if (dry_positional) {
+					for (int c=0;c<8;++c) bypass_->output[8*i+c]+=dry_l*v.gain71[c];
+				} else {
+					dry_program[2*i]+=dry_l*dry_left;
+					dry_program[2*i+1]+=dry_r*dry_right;
+				}
+			}
+			if (v.response) {
+				const float sample=effect_.filter(v.response,v.response_state,l);
+				if (std::isfinite(sample)) l=r=sample;
+			}
+			if (v.send || v.blend_frames) effect_.mono[i]=l;
+			if (v.contact && (std::abs(l)+std::abs(r))*(v.left+v.right)>1e-7f) {
+				contacts_->heard(v.contact,v.contact_strength,i);
+				v.contact=0;
+			}
+			if (v.landed_impact || v.other_impact) {
+				auto &mono = v.landed_impact ? contacts_->impact_mono : contacts_->other_mono;
+				auto &pan = v.landed_impact ? contacts_->impact : contacts_->other;
+				// Excite the return from the onset, not a sample's long recorded room tone.
+				// The direct voice and its reflections continue at their original length.
+				const float send = effect_.other_active() ?
+				    emphasis*std::clamp((.230f-float(v.pos>>kFracBits)/float(s.rate))/.150f,0.f,1.f) : 1.f;
+				mono[i]+=send*l*direct;
+				if(spatial && v.positional71) {
+					for(int c=0;c<8;++c) pan[8*i+c]+=send*l*v.gain71[c];
+				} else {
+					pan[channels_*i]+=send*l*v.left;
+					pan[channels_*i+1]+=send*r*v.right;
+				}
+			}
+			if (v.comfort_sensitivity>0.f) {
+				// Smooth power from the played resampled action. Keep the first
+				// 25 ms of every layer outside of the comfort shelf.
+				v.impact_low+=(l-v.impact_low)*contacts_->hp;
+				v.impact_mid+=(l-v.impact_low-v.impact_mid)*contacts_->lp;
+				const uint32_t age=v.impact_age++;
+				const float present=std::clamp((float(age)-contacts_->protect)*contacts_->fade,0.f,1.f);
+				float energy=0.f;
+				if (spatial && v.positional71 && s.channels==1 && !v.on_camera) {
+					for (int c=0;c<8;++c) {
+						const float g=v.gain71[c];
+						contacts_->action[8*i+c]+=l*g*present;
+						energy+=g*g;
+					}
+				} else {
+					contacts_->action[channels_*i]+=l*v.left*present;
+					contacts_->action[channels_*i+1]+=r*v.right*present;
+					energy=v.left*v.left+v.right*v.right;
+				}
+				contacts_->power[i]+=energy*v.impact_mid*v.impact_mid*v.comfort_sensitivity;
+			}
+			if (v.contact_bed) {
+				if (spatial && v.positional71 && s.channels==1 && !v.on_camera) {
+					for (int c=0;c<8;++c) contacts_->bed[8*i+c]+=l*v.gain71[c];
+				} else {
+					contacts_->bed[channels_*i]+=l*v.left;
+					contacts_->bed[channels_*i+1]+=r*v.right;
+				}
+			}
+			if (v.cue.role) {
+				effect_.add_cue(v.cue.role,i,l*v.group_gain);
+			} else if (v.audience) {
+				effect_.audience[i] += l * v.group_gain;
+			} else
 #endif
 			if(spatial && v.positional71 && s.channels==1 && !v.on_camera) {
 				for(int c=0;c<8;++c) spatial[8*i+c]+=l*v.gain71[c];
@@ -161,7 +287,24 @@ void Mixer::mix_voice(Voice &v, float *out, int frames,float *spatial) {
 			if (v.loop && v.pos >= end) v.pos -= end;
 		}
 #ifdef OPENBG_AUDIO_EXTENSIONS
-		if (v.send) effect_.voice(v.plan,i,v.left,v.right);
+		if (v.blend_frames && i>0) {
+			const unsigned length=std::max(1,rate_/50);
+			const unsigned remaining=v.blend_frames;
+			const auto fade=[&](int offset) {
+				return float(remaining>unsigned(offset) ? remaining-unsigned(offset) : 0)/float(length);
+			};
+			if (v.prior_send) {
+				std::copy_n(effect_.mono,i,effect_.reflection_scratch);
+				for (int f=0;f<i;++f) effect_.mono[f]*=fade(f);
+				effect_.voice(v.prior_plan,i,v.left,v.right);
+				std::copy_n(effect_.reflection_scratch,i,effect_.mono);
+			}
+			if (v.send) {
+				for (int f=0;f<i;++f) effect_.mono[f]*=1.f-fade(f);
+				effect_.voice(v.plan,i,v.left,v.right);
+			}
+			v.blend_frames=remaining>unsigned(i) ? remaining-unsigned(i) : 0;
+		} else if (v.send) effect_.voice(v.plan,i,v.left,v.right);
 #endif
 	}
 	if (!v.loop && v.pos >= end) v.playing = false;
@@ -194,21 +337,143 @@ void Mixer::mix(float *out, int frames) {
 	float *spatial=channels_==8 ? out : nullptr;
 	std::fill_n(out,frames*channels_,0.f);
 	if(spatial) std::fill_n(program,frames*2,0.f);
+#ifdef OPENBG_AUDIO_EXTENSIONS
+	effect_.begin_tuning();
+	effect_.begin_cues(frames);
+	float *score = effect_.start_program(frames, music_ != nullptr);
+	const bool reset_score = music_ && music_->mix(score ? score : program, frames);
+	if (bypass_) {
+		bypass_->begin(frames,channels_);
+		if (music_) bypass_->music(score ? score : program,frames,channels_,score!=nullptr,reset_score);
+	}
+#else
 	if (music_) music_->mix(program, frames);
-	std::lock_guard<std::mutex> g(lock_);
-	for (auto &v : voices_) mix_voice(v, program, frames, spatial);
+#endif
+	std::unique_lock<std::mutex> g(lock_);
+#ifdef OPENBG_AUDIO_EXTENSIONS
+	if (contacts_) contacts_->start(frames,channels_);
+	if (effect_.comfort_active()) contacts_->start_comfort(frames,channels_);
+	if (effect_.impact_active()) contacts_->start_impact(frames,channels_);
+#endif
+	for (auto &v : voices_) mix_voice(v, replay_reverse_ ? nullptr : program, frames, spatial);
 	for (auto &e : elements_) {
-		if (e.buffer) mix_voice(e.voice, program, frames, spatial);
+		if (e.buffer) mix_voice(e.voice, replay_reverse_ ? nullptr : program, frames, spatial);
 	}
 	voices_.erase(std::remove_if(voices_.begin(), voices_.end(), [](const Voice &v) { return !v.playing; }), voices_.end());
 #ifdef OPENBG_AUDIO_EXTENSIONS
+	if (effect_.impact_active()) effect_.impact_return(frames,channels_,contacts_->impact_mono.data(),contacts_->impact.data(),out);
+	if (effect_.other_active()) effect_.other_return(frames,channels_,contacts_->other_mono.data(),contacts_->other.data(),out);
 	effect_.render(out,frames);
 #endif
 	if(spatial) join71(spatial,program,frames);
+#ifdef OPENBG_AUDIO_EXTENSIONS
+	// Only callback-owned buffers remain. Do not hold up voice updates during program processing.
+	if (score || effect_.audience || effect_.cues_enabled()) {
+		const bool reset_cues=reset_cues_;
+		reset_cues_=false;
+		g.unlock();
+		effect_.finish_cues(out,frames,reset_cues);
+		effect_.finish_program(out, frames, score, reset_score);
+	}
+#endif
+#ifdef OPENBG_AUDIO_EXTENSIONS
+	if (contacts_) {
+		effect_.contact_curve(frames,contacts_->trigger.data(),contacts_->gain.data());
+		contacts_->apply(out,frames,channels_);
+		if (effect_.comfort_active()) {
+			effect_.shape_action(frames,channels_,contacts_->power.data(),contacts_->action.data());
+			contacts_->apply_comfort(out,frames,channels_);
+		}
+	}
+	if (bypass_) {
+		if (spatial) join71(bypass_->output.data(),bypass_->program.data(),frames);
+		bypass_->select(out,frames,channels_);
+	}
+#endif
 	for (int i = 0; i < frames * channels_; ++i) out[i] = std::clamp(out[i], -1.0f, 1.0f);
 	if (output_gain_!=1.f) for (int i=0; i<frames*channels_; ++i) out[i]*=output_gain_;
 	if (record_) fwrite(out, sizeof(float), size_t(frames) * channels_, record_);
+	if (marks_) mixed_samples_.fetch_add(uint64_t(frames),std::memory_order_relaxed);
 }
+
+void Mixer::note_voice(const game::World &world,const char *kind,de::ObjectRef ref,const Voice &v,const char *emitter) {
+	if (!marks_ || !ref) return;
+	std::ostringstream row;
+	row << kind << " frame=" << world.frame() << " mix_sample=" << mixed_samples_.load(std::memory_order_relaxed)
+	    << " package=" << std::quoted(ref.file->master().name) << " index=" << ref.index
+	    << " cue=" << std::quoted(ref.info().name) << " loop=" << v.loop << " positional=" << !v.on_camera
+	    << " xyz=" << v.at[0] << ',' << v.at[1] << ',' << v.at[2] << " gains=" << v.left << ',' << v.right;
+	if (emitter) row << " emitter=" << std::quoted(emitter);
+#ifdef OPENBG_AUDIO_EXTENSIONS
+	row << " audience=" << v.audience << " cue_route=" << v.cue.role << " reflection=" << v.send
+	    << " own_hit=" << v.landed_impact << " other_hit=" << v.other_impact;
+#endif
+	if (mark_events_.size()==64) mark_events_.pop_front();
+	mark_events_.push_back(row.str());
+}
+
+unsigned Mixer::mark(const game::World &world) {
+	if (!marks_) return 0;
+	try {
+#ifdef _WIN32
+		const auto *configured=_wgetenv(L"OPENBG_PROFILE_DIR");
+#else
+		const auto *configured=std::getenv("OPENBG_PROFILE_DIR");
+#endif
+		if (!configured || !*configured) return 0;
+		const std::filesystem::path folder(configured);
+		if (!folder.is_absolute() || !std::filesystem::is_directory(folder)) return 0;
+		std::ofstream file(folder/"audio-marks.log",std::ios::app);
+		if (!file) return 0;
+		const unsigned mark_id=last_mark_+1;
+		std::ostringstream text;
+		const auto &ear=mark_listener_;
+		const auto *scene=world.session ? world.session->obj : nullptr;
+		const auto wall=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+		text << "\nmark=" << mark_id << " unix_ms=" << wall << " world_frame=" << world.frame() << " game_ms=" << world.system_ms()
+		     << " scene_ms=" << (scene ? world.scene_ms_of(scene) : 0) << " mix_sample=" << mixed_samples_.load(std::memory_order_relaxed)
+		     << " rate=" << rate_ << " channels=" << channels_ << " ear=" << ear.t[0] << ',' << ear.t[1] << ',' << ear.t[2];
+		if (const auto *session=world.session.get();session && session->master_description)
+			text << " session=" << std::quoted(session->master_description->name);
+		text << "\n" << "music " << (music_ ? music_->trace_transport() : "off") << "\n";
+#ifdef OPENBG_AUDIO_EXTENSIONS
+		if (effect_.active()) {
+			const auto &levels=effect_.live_mix();
+			text << "mix effect=" << (effect_enabled() ? "on" : "bypassed") << " room=" << levels.get(LiveMix::Room) << " crowd=" << levels.get(LiveMix::Crowd)
+			     << " announcer=" << levels.get(LiveMix::Announcer) << " rush=" << levels.get(LiveMix::Rush) << '\n';
+		}
+#endif
+		{
+			std::lock_guard<std::mutex> guard(lock_);
+			unsigned printed=0;
+			for (const auto &e : elements_) {
+				if (!e.buffer || !e.voice.playing || !e.voice.loop) continue;
+				if (++printed>64) { text << "more loops active\n"; break; }
+				const auto &v=e.voice;
+				text << "loop emitter=" << std::quoted(e.name) << " cue=" << std::quoted(e.playing_noise)
+				     << " source_sample=" << (v.pos>>kFracBits) << " xyz=" << e.at[0] << ',' << e.at[1] << ',' << e.at[2]
+				     << " gains=" << v.left << ',' << v.right << " stopping=" << e.stopping << "\n";
+			}
+		}
+		for (const auto &event : mark_events_) text << event << "\n";
+		file << text.str() << std::flush;
+		if (!file) return 0;
+		last_mark_=mark_id;
+		fprintf(stderr,"[audio-mark] %u world %u recorded in Profile/audio-marks.log\n",mark_id,world.frame());
+		return mark_id;
+	} catch (...) { return 0; }
+}
+
+#ifdef OPENBG_AUDIO_EXTENSIONS
+void Mixer::route_sound(Voice &voice,de::ObjectRef ref,const char *name,bool loop,bool positional) {
+	voice.cue=effect_.cue(ref,*voice.sound,loop);
+	if (voice.cue.role) return;
+	if (voice.sound->channels==1 && positional)
+		voice.response=effect_.select_voice(ref.file->master().name.c_str(),name,loop);
+	if (effect_.audience_enabled())
+		voice.audience=audience_sound(ref.file->master().name,ref.index,name,voice.sound->channels);
+}
+#endif
 
 const de::Sound *Mixer::sound(const de::World &data, const de::ObjectRef &r) {
 	auto key = std::make_pair(r.file, r.index);
@@ -258,10 +523,25 @@ void Mixer::set_gains(Voice &v, float buffer_mb, const std::array<float, 3> &at,
 	if (buffer_mb < -10000) return;  // DSERR_INVALIDPARAM: the buffer keeps its volume
 	auto gain = [](float mb) { return std::pow(10.0f, std::max(mb, -10000.0f) / 2000.0f); };
 	v.positional71=false;
+#ifdef OPENBG_AUDIO_EXTENSIONS
+	const auto group=[&] {
+		if (!v.audience && !v.cue.role) return;
+		v.dry_left=v.left;
+		v.dry_right=v.right;
+		v.dry_positional71=v.positional71;
+		v.positional71=false;
+		// Same distance and speaker shaping, no angle dependence or panning quantization.
+		v.group_gain = software_3d ? gain(buffer_mb-500) : gain(buffer_mb)*1.4142135623730951f;
+		v.left = v.right = v.group_gain * 0.7071067811865475f;
+	};
+#endif
 	if (!software_3d) {
 		// No hardware 3D buffers at start-up: the buffers have no 3D control, so every sound is
 		// centred at its buffer volume.
 		v.left = v.right = gain(buffer_mb);
+#ifdef OPENBG_AUDIO_EXTENSIONS
+		group();
+#endif
 		return;
 	}
 	// The head-relative position DirectSound3D is given: the offset in the listener's frame,
@@ -289,6 +569,9 @@ void Mixer::set_gains(Voice &v, float buffer_mb, const std::array<float, 3> &at,
 		openbg_pan71(ds[0],ds[2],std::hypot(v.left,v.right),v.gain71.data());
 		v.positional71=true;
 	}
+#ifdef OPENBG_AUDIO_EXTENSIONS
+	group();
+#endif
 }
 
 // IDirectSoundBuffer::SetFrequency takes whole hertz (the original's __ftol truncates).
@@ -334,6 +617,11 @@ void Mixer::activate(Element &e, bool on) {
 	if (e.buffer) {
 		e.voice.playing = true;
 		e.voice.left = e.voice.right = 0;
+#ifdef OPENBG_AUDIO_EXTENSIONS
+		e.voice.group_gain = 0.f;
+		e.voice.dry_left = e.voice.dry_right = 0.f;
+		e.voice.dry_positional71 = false;
+#endif
 	}
 }
 
@@ -368,6 +656,13 @@ void Mixer::element_play(game::World &world, Element &e, const de::Transform &li
 	e.active = false;
 	e.buffer = true;
 	e.voice = Voice{e.noise};
+	if (marks_) e.playing_noise=e.noise_object ? e.noise_object->name : "";
+#ifdef OPENBG_AUDIO_EXTENSIONS
+	if (e.noise_object && e.noise_object->file)
+		route_sound(e.voice,{e.noise_object->file,e.noise_object->index},e.noise_object->name.c_str(),loopable,true);
+	if (contacts_ && e.loop && e.noise_object)
+		e.voice.contact_bed=contact_ambience(e.name,e.noise_object->name);
+#endif
 	e.voice.playing = false;
 	e.voice.loop = loopable;
 	e.voice.silent = muted;
@@ -482,6 +777,8 @@ void Mixer::process(game::World &world, Element &e, const de::Transform &listene
 		element_play(world, e, listener);
 		sp.playing = true;
 		if (!e.doomed) element_update(e, listener, ms);  // Play's own Update
+		if (marks_ && e.buffer && e.noise_object && e.noise_object->file)
+			note_voice(world,"speaker",{e.noise_object->file,e.noise_object->index},e.voice,e.name.c_str());
 	}
 }
 
@@ -576,8 +873,36 @@ void Mixer::update_speakers(game::World &world, const de::Transform &listener) {
 	}
 }
 
-void Mixer::play_requests(game::World &world, const de::Transform &listener) {
+void Mixer::play_requests(game::World &world, const de::Transform &listener, [[maybe_unused]] uint32_t local_actor) {
+    if (marks_) mark_listener_=listener;
+    if (replay_cut_!=world.replay_sound.cut || replay_reverse_!=world.replay_sound.reversing) {
+        std::lock_guard<std::mutex> guard(lock_);
+        replay_reverse_=world.replay_sound.reversing;
+#ifdef OPENBG_AUDIO_EXTENSIONS
+        reset_cues_=true;
+#endif
+        if (replay_cut_!=world.replay_sound.cut) {
+            replay_cut_=world.replay_sound.cut;
+            const auto discard=[this](Voice &voice) {
+                if (voice.replay_discard) return;
+                voice.replay_discard=true;
+                voice.replay_fade=unsigned(std::max(1,rate_/200));
+#ifdef OPENBG_AUDIO_EXTENSIONS
+                voice.send=false;
+                voice.blend_frames=0;
+#endif
+            };
+            for (auto &voice:voices_) discard(voice);
+            for (auto &element:elements_) if (element.buffer && !element.voice.loop) discard(element.voice);
+#ifdef OPENBG_AUDIO_EXTENSIONS
+            effect_.drain_replay_return(rate_);
+#endif
+        }
+    }
 	update_speakers(world, listener);
+	#ifdef OPENBG_AUDIO_EXTENSIONS
+	world.sound_contacts.track=local_actor && effect_.contact_active();
+#endif
 	auto requests = std::move(world.sound_requests);
 	world.sound_requests.clear();
 	// Noises are chosen even when nothing is heard: the choice draws on the shared rand() stream.
@@ -587,6 +912,9 @@ void Mixer::play_requests(game::World &world, const de::Transform &listener) {
 		std::lock_guard<std::mutex> g(lock_);
 		for (auto &v : voices_) update(v, listener, float(world.frame_ms()));
 	}
+	#ifdef OPENBG_AUDIO_EXTENSIONS
+	if (audible && refresh_reflections_ && world.frame()%5==0) refresh_reflection(world,listener);
+#endif
 	std::vector<Voice> started;
 	for (auto &r : requests) {
 		if (!r.noise || !r.noise->file) continue;
@@ -619,18 +947,98 @@ void Mixer::play_requests(game::World &world, const de::Transform &listener) {
 		// frequency x noise frequency, at most 1.5; CenterRand(v) = rand() v / 32768 - v / 2.
 		float center = float(game::crt_rand()) * s->frequency_variance / 32768.0f - s->frequency_variance * 0.5f;
 		float freq = std::min(1.5f, (center + 1.0f) * r.frequency * s->frequency);
-		if (!audible) continue;
+		if (!audible || world.replay_sound.reversing ||
+            (r.replay_leader_announcement && world.replay_sound.drop_rebuilt_leader(world.system_ms()))) continue;
 		v.step = step_for(*s, std::max(0.05f, freq), rate_);
 		v.left = v.right = 0;
+#ifdef OPENBG_AUDIO_EXTENSIONS
+		route_sound(v,ref,ref.info().name.c_str(),false,r.positional);
+#endif
 		update(v, listener, 0);
 #ifdef OPENBG_AUDIO_EXTENSIONS
-		if (r.positional && software_3d && effect_.active())
+		if (!v.audience && !v.cue.role && r.positional && software_3d && effect_.active())
 			v.send=effect_.prepare(world,listener,ref,r.noise->name.c_str(),*s,v.at,v.step,v.left,v.right,v.plan);
+		if (refresh_reflections_ && v.send && s->length_ms>=160) {
+			v.reflection_source=ref;
+			v.reflection_id=++next_reflection_id_;
+		}
 #endif
+#ifdef OPENBG_AUDIO_EXTENSIONS
+		if (contacts_ && local_actor && r.contact.receiver && !v.audience && !v.cue.role) {
+			const auto call=world.sound_contacts.confirm(r.contact,world.frame());
+			if (call) {
+				const auto *confirmed=world.sound_contacts.find(call);
+				v.other_impact=effect_.other_active() && confirmed->cause!=local_actor &&
+					r.positional && s->channels==1;
+				if (confirmed->cause==local_actor || confirmed->receiver==local_actor) {
+					v.contact=call;
+					v.contact_strength=confirmed->cause==local_actor ? 1.f : .5f;
+					v.landed_impact=effect_.impact_active() && confirmed->cause==local_actor &&
+						r.positional && s->channels==1;
+					// A remote impact can be at the edge of the positional falloff.
+					// Retain the dry pan and attenuation, but allow a short listener
+					// feedback send for admitted, audible hits landed by this player.
+					if (v.landed_impact && effect_.other_active()) {
+						v.contact_floor=.32f*std::clamp(sfx_volume_,0.f,1.f)*std::clamp(v.volume,0.f,1.f);
+						if (std::getenv("OPENBG_DEBUG_SOUND"))
+							std::fprintf(stderr,"[impact %u] %s direct %.6f return floor %.6f\n",world.frame(),
+							             ref.info().name.c_str(),std::hypot(v.left,v.right),v.contact_floor);
+					}
+					if (effect_.comfort_active() && confirmed->cause==local_actor && s->channels==1) {
+						const auto *actor=world.object(local_actor);
+						const float tuning=effect_.impact_sensitivity(actor ? actor->name.c_str() : nullptr);
+						if (std::isfinite(tuning)) v.comfort_sensitivity=std::clamp(tuning,0.f,2.f);
+					}
+				}
+			}
+		}
+#endif
+		note_voice(world,"admitted",ref,v);
 		started.push_back(v);
 	}
 	std::lock_guard<std::mutex> g(lock_);
 	voices_.insert(voices_.end(), started.begin(), started.end());
 }
 
+#ifdef OPENBG_AUDIO_EXTENSIONS
+void Mixer::refresh_reflection(game::World &world,const de::Transform &listener) {
+	de::ObjectRef ref{};
+	const de::Sound *source=nullptr;
+	std::array<float,3> position{};
+	float l=0,r=0;
+	uint64_t id=0,step=0;
+	{
+		std::lock_guard<std::mutex> g(lock_);
+		const Voice *choice=nullptr;
+		for (const auto &v : voices_) {
+			if (!v.playing || !v.reflection_id || v.blend_frames || (!v.left && !v.right)) continue;
+			if (!choice || (v.reflection_id>last_reflection_id_ && choice->reflection_id<=last_reflection_id_) ||
+				((v.reflection_id>last_reflection_id_)==(choice->reflection_id>last_reflection_id_) &&
+				 v.reflection_id<choice->reflection_id)) choice=&v;
+		}
+		if (!choice) return;
+		ref=choice->reflection_source;source=choice->sound;
+		position=choice->at;id=choice->reflection_id;step=choice->step;l=choice->left;r=choice->right;
+	}
+	last_reflection_id_=id;
+	OpenBGAudioPlan revised{};
+	if (!source || !ref) return;
+	const auto begin=std::chrono::steady_clock::now();
+	const bool send=effect_.prepare(world,listener,ref,ref.info().name.c_str(),*source,position,step,l,r,revised);
+	const auto time=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-begin).count();
+	reflection_refresh_max_us_=std::max(reflection_refresh_max_us_,uint64_t(time));
+	std::lock_guard<std::mutex> g(lock_);
+	for (auto &v : voices_) {
+		if (!v.playing || v.reflection_id!=id) continue;
+		if (send==v.send && std::memcmp(&v.plan,&revised,sizeof revised)==0) return;
+		v.prior_plan=v.plan;
+		v.prior_send=v.send;
+		v.plan=revised;
+		v.send=send;
+		v.blend_frames=std::max(1,rate_/50);
+		++reflection_refreshes_;
+		return;
+	}
+}
+#endif
 }  // namespace audio

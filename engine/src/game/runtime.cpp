@@ -1,4 +1,5 @@
 #include "game/runtime.h"
+#include "game/sound_contact_hooks.h"
 #include "game/perf.h"
 #include "game/bone_channels.h"
 #include "game/netplay.h"
@@ -2523,6 +2524,7 @@ uint32_t World::new_instance(vm::Executor &ex, uint32_t class_index, uint32_t co
 	const vm::ScriptClass *cls = ex.current_class();
 	std::string name = cls && class_index < cls->code.classes.size() ? cls->code.classes[class_index].name : "";
 	uint32_t a = make_instance(name, count);
+	if (sound_contacts.enabled() && name=="CObject::CAttackInfo") sound_contacts.restored(a, frame());
 	frame_instances_[a] = vm::kNativeInstanceSize * (count ? count : 1);
 	return a;
 }
@@ -2533,11 +2535,19 @@ uint32_t World::new_local_instance(vm::Executor &ex, uint32_t class_index, uint3
 	const vm::ScriptClass *cls = ex.current_class();
 	if (cls && class_index < cls->code.classes.size()) instance_classes_[a] = cls->code.classes[class_index].name;
 	frame_instances_[a] = vm::kNativeInstanceSize;
+	if (sound_contacts.enabled()) {
+		sound_contacts.invalidate(a);
+		if (cls && class_index < cls->code.classes.size() && cls->code.classes[class_index].name == "CObject::CAttackInfo")
+			sound_contacts.remember(source, a, frame());
+	}
 	return a;
 }
 
 // Freed with the closed instances, at the next tick (destroy_closed_instances).
-void World::destroy_instance(vm::Executor &, uint32_t instance) { instances_closed_.push_back(instance); }
+void World::destroy_instance(vm::Executor &, uint32_t instance) {
+	if (sound_contacts.enabled()) sound_contacts.invalidate(instance);
+	instances_closed_.push_back(instance);
+}
 
 uint32_t World::make_instance(const std::string &name, uint32_t count) {
 	uint32_t n = count ? count : 1;
@@ -2641,6 +2651,7 @@ void World::interface_execute(vm::Executor &ex, uint32_t iface, uint32_t method,
 		memcpy(frame.data(), mem_.ptr(args, n), n);
 	}
 	uint64_t gen = t->exec->generation();
+	SoundContactScope contact(*this, brain_of(ex), t, *m, frame);
 	if (!m->is_instant()) {
 		t->exec->set_state(*m, frame);
 		if (t != brain_of(ex)) settle(*this, *t, gen);
@@ -2652,6 +2663,7 @@ void World::interface_execute(vm::Executor &ex, uint32_t iface, uint32_t method,
 		log.push_back(t->owner->name + ": " + m->cm->signature + ": " + e.what());
 		return;
 	}
+	contact.completed();
 	if (t != brain_of(ex)) settle(*this, *t, gen);
 	if (m->return_size()) {
 		memcpy(mem_.ptr(result, m->return_size()), frame.data(), m->return_size());

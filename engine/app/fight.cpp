@@ -39,6 +39,9 @@
 #include "game/runtime.h"
 #include "game/session.h"
 #include "audio.h"
+#ifdef OPENBG_AUDIO_EXTENSIONS
+#include "audio_ab_binding.h"
+#endif
 #include "overlay.h"
 #include "particles_gl.h"
 #include "render.h"
@@ -739,7 +742,7 @@ int main(int argc, char **argv) {
 					}
 				}
 				if (offline) {
-					offline->play_requests(world, ear_of_player());
+					offline->play_requests(world, ear_of_player(), player ? player->actor->handle : 0);
 					offline->update_music(world);
 					audio_carry += 44100.0 * world.frame_ms() / 1000.0;
 					int n = int(audio_carry);
@@ -833,6 +836,10 @@ int main(int argc, char **argv) {
 		view.load_arena(arena);
 		audio::Mixer mixer;
 		if (!shot && !mixer.open()) fprintf(stderr, "no audio device: %s\n", SDL_GetError());
+#ifdef OPENBG_AUDIO_EXTENSIONS
+		audio::ABBinding audio_ab;
+		if (!shot) audio_ab.load_profile(de::user_data_dir()/"registry.txt");
+#endif
 		world.render_ticks_per_frame = shot != nullptr;  // screenshots step one game frame per drawn frame
 		float floor0 = view.arena_r.floor_height(0, 0);
 		if (floor0 < -1e29f) {
@@ -849,6 +856,12 @@ int main(int argc, char **argv) {
 		while (running) {
 			SDL_Event e;
 			while (SDL_PollEvent(&e)) {
+#ifdef OPENBG_AUDIO_EXTENSIONS
+				if ((e.type==SDL_KEYDOWN || e.type==SDL_KEYUP) && audio_ab.matches(e.key)) {
+					if (e.type==SDL_KEYDOWN && !e.key.repeat) mixer.toggle_effect();
+					continue;
+				}
+#endif
 				if (e.type == SDL_QUIT || (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE)) running = false;
 				if (e.type == SDL_MOUSEBUTTONDOWN) dragging = true;
 				if (e.type == SDL_MOUSEBUTTONUP) dragging = false;
@@ -904,7 +917,7 @@ int main(int argc, char **argv) {
 				print_texts(fr);
 				++fr;
 			}
-			mixer.play_requests(world, ear_of_player());
+			mixer.play_requests(world, ear_of_player(), player ? player->actor->handle : 0);
 			mixer.update_music(world);
 			// Scene render-tick hooks (camera mover, text fades, HUD) with the time since the last drawn frame.
 			if (!shot) {

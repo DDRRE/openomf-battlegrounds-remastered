@@ -59,6 +59,7 @@ public:
 	}
 	void text(const std::string &t, float x, float top, float px, Rgba c, bool centred = false);
 	void image(const de::ObjectRef &img, float x0, float y0, float x1, float y1, Rgba tint);
+	void texture(uint32_t handle, float x0, float y0, float x1, float y1);
 	void push_clip(float x0, float y0, float x1, float y1);
 	void pop_clip();
 
@@ -459,6 +460,7 @@ public:
 	Ctl *body;
 	std::function<void()> on_close;  // the close box, Esc
 	std::function<bool(int)> on_key;
+	bool directional = false;  // dialog consumes controller directions and confirm/cancel
 	float moved_x = 0, moved_y = 0;  // dragged by the title bar, pixels
 	void close();
 	bool key(int sym) override;
@@ -492,6 +494,10 @@ public:
 	void close(Ctl *dialog_or_popup);
 	void open_popup(std::unique_ptr<Ctl> popup);
 	bool modal() const { return !dialogs_.empty(); }
+	bool directional_dialog() const {
+		auto *d = modal() ? dynamic_cast<Dialog *>(dialogs_.back().get()) : nullptr;
+		return d && d->directional;
+	}
 
 	void clear();
 	void trash(std::unique_ptr<Ctl> c);

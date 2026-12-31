@@ -3,6 +3,7 @@
 // the player's audio v1 header. Nothing in the base layout or query changes.
 #ifndef OPENBG_SCENE_V1_H
 #define OPENBG_SCENE_V1_H
+#include "openbg_audio_v1.h"
 #ifdef __cplusplus
 extern "C" {
 #endif

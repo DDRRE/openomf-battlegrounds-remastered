@@ -44,14 +44,14 @@ struct Control {
 // What a page draws besides its button labels, in screen fractions (y down). A text item is
 // anchored at (x0, y0): its left edge, or its centre when centred, and its vertical middle.
 struct DrawItem {
-	enum Kind { Rect, Text, Image, Quad } kind = Rect;
+	enum Kind { Rect, Text, Image, Quad, Texture } kind = Rect;
 	float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
 	float rgba[4] = {1, 1, 1, 1};
 	std::string text;
 	float size = 0;  // text height, screen heights
 	bool centered = false;
 	de::ObjectRef image;
-	uint32_t render_target = 0;  // the handle of an Image\RenderTarget the app has rendered (Capture)
+	uint32_t render_target = 0;  // Image capture handle, or a player-owned texture for Kind::Texture
 	bool cell = false;                 // Text: y0 is the top of a glyph cell `size` high
 	float pts[8] = {}, cols[16] = {};  // Quad: corners (x, y) and a colour each
 	float clip[4] = {};                // drawn only inside, when clip[2] > clip[0]
@@ -91,6 +91,8 @@ public:
 	std::function<void(AppManager &)> on_begin;
 
 	std::vector<Control> controls;
+	// Non-owning. The Options page clears these when its Audio panel closes.
+	std::vector<Ctl *> audio_rows;
 	// The page's 3D controls (built by setup_controls, gone when it deactivates).
 	std::unique_ptr<Gui> gui;
 
@@ -222,6 +224,10 @@ class AppManager {
 public:
 	explicit AppManager(World &world);
 
+	// Players can add controls below the two volume sliders. No mixer,
+	// file access or plug-in dependency in the game library.
+	std::function<Button *(Ctl &)> extend_audio;
+
 	World &world;
 	std::string transfer_agent = "OMFBGGUI";
 	// The launcher's InitGUI (2004 build 0x408b20): SetMainFrame, SetTransitionActor, SetBackdropActor,
@@ -253,6 +259,7 @@ public:
 	UIPtr quit_menu();
 	UIPtr help_menu();
 	UIPtr options_menu();
+	bool request_audio_tuner();
 	UIPtr recordings_menu();
 	UIPtr vcr_controls();
 	// TakeScreenShot: the app saves the next drawn frame.
@@ -400,6 +407,7 @@ private:
 	bool notification_shown_ = false;
 	bool first_ui_ = true;
 	UIPtr main_menu_, quit_menu_, in_game_menu_, help_menu_, options_menu_, recordings_menu_, vcr_, client_browser_;
+	bool audio_tuner_requested_ = false;
 };
 
 }  // namespace ui

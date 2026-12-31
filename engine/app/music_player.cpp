@@ -67,6 +67,8 @@ std::string form_name(const uint8_t *p, size_t n) {
 }  // namespace
 
 MusicPlayer::MusicPlayer(int rate) : rate_(rate) {
+	const char *marks=std::getenv("OPENBG_AUDIO_MARKS");
+	tracing_=marks && std::strcmp(marks,"1")==0;
 	Dm_setLoggerDefault(kDebug ? (getenv("OPENBG_DEBUG_MUSIC")[0] == '2' ? DmLogLevel_DEBUG : DmLogLevel_INFO) : DmLogLevel_FATAL);
 	if (DmLoader_create(&loader_, DmLoader_DOWNLOAD) != DmResult_SUCCESS) return;
 	DmLoader_addResolver(loader_, &MusicPlayer::resolve, this);
@@ -175,6 +177,7 @@ DmSegment *MusicPlayer::segment(game::World &world, const game::GameObject *nois
 	if (s) {
 		std::lock_guard<std::mutex> g(lock_);
 		segment_band_[s] = band;
+		segment_names_[s] = noise->name;
 	}
 	return s;
 }
@@ -185,14 +188,17 @@ void MusicPlayer::update(game::World &world) {
 	game::GameObject *s = world.music->music_speaker();
 	if (!s) return;
 	auto &sp = world.music->speaker(s);
-	if (sp.serial != serial_ || s != speaker_) {
+	auto submit = [&](bool continuation = false) {
 		serial_ = sp.serial;
 		speaker_ = s;
 		DmSegment *seg = sp.playing ? segment(world, sp.active) : nullptr;
+		// An unavailable follow-up must not truncate a valid current segment.
+		if (continuation && !seg) return;
 		uint64_t len = 1;
 		if (seg) len = std::max<uint64_t>(1, uint64_t(DmSegment_getLength(seg) * double(DmSegment_getRepeats(seg) + 1) * rate_));
 		if (kDebug) fprintf(stderr, "[music %u] %s %s (%.1f s)\n", world.frame(), sp.queued ? "queue" : seg ? "start" : "stop", sp.active && seg ? sp.active->name.c_str() : "-", double(len) / rate_);
 		std::lock_guard<std::mutex> g(lock_);
+		trace(sp.queued && current_ ? TraceAction::Queue : TraceAction::Request,seg);
 		if (!seg) {
 			current_ = next_ = nullptr;
 			stop_now_ = true;
@@ -209,6 +215,9 @@ void MusicPlayer::update(game::World &world) {
 			reported_almost_ = false;
 		}
 		ended_ = false;
+	};
+	if (sp.serial != serial_ || s != speaker_) {
+		submit();
 		return;
 	}
 	bool ended, almost;
@@ -221,7 +230,17 @@ void MusicPlayer::update(game::World &world) {
 		if (almost) reported_almost_ = true;
 	}
 	if (ended) world.music->segment_ended(s);
-	else if (almost) world.music->segment_almost_over(s);
+	else if (almost) {
+		world.music->segment_almost_over(s);
+		// Stock submits the successor during the notification pass. A mixer
+		// block can finish the current segment before another world update.
+		if (sp.serial != serial_ && sp.playing && sp.queued) submit(true);
+	} else if (sp.playing && sp.active) {
+		// Load the likely successor outside the notification window. The
+		// mood at almost-end still decides which segment actually plays.
+		if (auto *next=world.music->jump(sp.active,sp.mood); next && !segments_.contains(next))
+			segment(world,next);
+	}
 }
 
 void MusicPlayer::play(DmSegment *seg) {
@@ -234,11 +253,45 @@ void MusicPlayer::play(DmSegment *seg) {
 	DmPerformance_playSegment(perf_, seg, DmTiming_INSTANT);
 }
 
-void MusicPlayer::mix(float *out, int frames) {
-	if (!perf_) return;
+void MusicPlayer::trace(TraceAction action,const DmSegment *segment,uint64_t offset) noexcept {
+	if (!tracing_) return;
+	transport_trace_[trace_at_++%transport_trace_.size()]={action,segment,rendered_+offset};
+}
+
+std::string MusicPlayer::trace_transport() {
 	std::lock_guard<std::mutex> g(lock_);
-	if (stop_now_ && sounding_) DmPerformance_playSegment(perf_, nullptr, DmTiming_INSTANT);
-	if (start_now_) play(current_);
+	auto name=[&](const DmSegment *segment) {
+		const auto it=segment_names_.find(segment);
+		return it==segment_names_.end() ? "-" : it->second.c_str();
+	};
+	char text[384];
+	std::snprintf(text,sizeof text,"current=%s sample=%llu end=%llu queued=%s queued_end=%llu sounding=%d start=%d stop=%d",
+	              name(current_),(unsigned long long)pos_,(unsigned long long)end_,name(next_),
+	              (unsigned long long)next_end_,int(sounding_),int(start_now_),int(stop_now_));
+	std::string result=text;
+	constexpr const char *actions[]={"request","queue","start","stop","switch","end"};
+	const uint64_t start=trace_at_-std::min<uint64_t>(trace_at_,transport_trace_.size());
+	for (uint64_t i=start;i<trace_at_;++i) {
+		const auto &event=transport_trace_[i%transport_trace_.size()];
+		std::snprintf(text,sizeof text,"\nmusic-event %s sample=%llu segment=%s",actions[int(event.action)],
+		              (unsigned long long)event.sample,name(event.segment));
+		result+=text;
+	}
+	return result;
+}
+
+bool MusicPlayer::mix(float *out, int frames) {
+	if (!perf_) return false;
+	std::lock_guard<std::mutex> g(lock_);
+	const bool transport_reset = start_now_ || stop_now_;
+	if (stop_now_ && sounding_) {
+		trace(TraceAction::Stop,nullptr);
+		DmPerformance_playSegment(perf_, nullptr, DmTiming_INSTANT);
+	}
+	if (start_now_) {
+		trace(TraceAction::Start,current_);
+		play(current_);
+	}
 	sounding_ = start_now_ || (sounding_ && !stop_now_);
 	start_now_ = stop_now_ = false;
 	scratch_.resize(size_t(frames) * 2);
@@ -253,11 +306,13 @@ void MusicPlayer::mix(float *out, int frames) {
 		}
 		if (current_ && pos_ >= end_) {
 			if (next_) {
+				trace(TraceAction::Switch,next_,done);
 				current_ = next_;
 				next_ = nullptr;
 				end_ = next_end_;
 				++switched_;
 			} else {
+				trace(TraceAction::End,current_,done);
 				current_ = nullptr;
 				ended_ = true;
 			}
@@ -267,6 +322,8 @@ void MusicPlayer::mix(float *out, int frames) {
 		}
 	}
 	for (int i = 0; i < frames * 2; ++i) out[i] += scratch_[size_t(i)];
+	if (tracing_) rendered_+=uint64_t(frames);
+	return transport_reset;
 }
 
 }  // namespace audio

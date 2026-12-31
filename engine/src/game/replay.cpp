@@ -17,6 +17,7 @@
 #include "de/platform.h"
 #include "game/netplay.h"
 #include "game/runtime.h"
+#include "game/sound_contact_hooks.h"
 #include "game/session.h"
 #include "game/simple_physics.h"
 #include "vm/executor.h"
@@ -1254,6 +1255,7 @@ void restore(World &w, StateManager &sm, const std::pair<uint32_t, std::vector<u
 	if (getenv("OPENBG_DEBUG_REPLAY") || (!sm.replay && getenv("OPENBG_DEBUG_STATES"))) fprintf(stderr, "[replay %u] %s takes its %u state\n", w.frame(), sm.owner->name.c_str(), st.first);
 	Packer p;
 	p.data = st.second;
+	RestoredSoundContact contact(w, sm.owner->handle, st.first, st.second, sm.replay || sm.net);
 	unpack_state(w, p, *sm.owner, st.first);
 }
 
@@ -1406,6 +1408,7 @@ bool in_session(World &w, const GameObject *o) {
 void forget(World &w) {
 	auto &R = rw(w);
 	if (R.record && !R.record->recording) {
+        w.replay_sound.end();
 		w.time_scale = 1;  // the VCR's scale goes with the replay
 		w.passed_ms = 0;
 		for (Brain *b : w.brains()) b->inst.controlled = true;
@@ -1623,6 +1626,7 @@ bool start_replay(World &w, const std::shared_ptr<SessionRecord> &rec) {
 	ss.single_player = false;
 	ss.max_player_clients = 4;
 	ss.replaying = true;
+    w.replay_sound.begin();
 	ss.record = rec;
 	R.session = &ss;
 	printf("replaying %s (%s)\n", desc.info().name.c_str(), rec->name.c_str());
@@ -2290,6 +2294,7 @@ void replay_after_pass(World &w) {
 		}
 	}
 	R.last_ms = now;
+    w.replay_sound.at(now,w.system_ms());
 	for (GameObject *o : w.scene_objects()) R.prepared.emplace(o->handle, now);
 	// DE_CSession::Update's fixups (NeedFixup, then SetupOwnerForState of the newest held state).
 	for (auto &[h, sm] : R.managers) {
@@ -2331,6 +2336,8 @@ void register_state(World &w, GameObject *owner, bool got_hit, int authority, in
 		ls.authority = uint8_t(authority & 3), ls.significance = uint8_t(significance & 3);
 		ls.serial = sm.last = ++R.serial;
 	}
+	if (w.sound_contacts.enabled() && o->fighter)
+		w.sound_contacts.save(o->handle,ls.time,w.frame(),got_hit && !sm.net && !sm.replay,ls.bytes);
 	add_current_state(w, sm, std::move(ls));
 	// RegisterGetHitState (OMF 0x350296b0) flags the fighter after registering.
 	sm.got_hit |= got_hit;

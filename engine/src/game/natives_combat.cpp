@@ -23,6 +23,7 @@
 #include "game/forces.h"
 #include "game/particles.h"
 #include "game/runtime.h"
+#include "game/sound_contact_hooks.h"
 #include "game/perf.h"
 #include "game/session.h"
 #include "game/simple_physics.h"
@@ -549,6 +550,20 @@ void World::guide(GameObject &o) {
 	}
 }
 
+SoundContact describe_sound_attack(World &w,uint32_t key) {
+	if (!w.combat || !key) return {};
+	auto &attacks=static_cast<CombatState*>(w.combat.get())->attacks;
+	auto it=attacks.find(key);
+	if (it==attacks.end() || !it->second.owner || !it->second.id) return {};
+	const auto owner=contact_actor(it->second.owner);
+	if (!owner) return {};
+	return {key,it->second.id,owner,0,0};
+}
+
+bool blocks_sound_contact(World &w,uint32_t key) {
+	return (w.memory().get<uint8_t>(key+kFlags)&1)!=0;
+}
+
 void register_combat_natives(World &w) {
 	auto reg = [&](const std::string &key, Native fn) { w.register_native(key, std::move(fn)); };
 	auto info_of = [](const NativeContext &c) { return c.self_handle(); };
@@ -570,6 +585,7 @@ void register_combat_natives(World &w) {
 		c.mem().set<float>(a + kGuideToLastHit, 1.0f);
 		c.mem().set<uint8_t>(a + kFlags, 0);
 		c.mem().set<int32_t>(a + kMaxNumberOfHits, 0);
+		if (c.world.sound_contacts.enabled()) c.world.sound_contacts.invalidate(a);
 		st.id = combat(c.world).next_attack_id++;
 		auto *m = c.ex.current_method();
 		st.name = std::to_string(m ? m->index : 0) + std::to_string(st.owner ? st.owner->handle : 0) +

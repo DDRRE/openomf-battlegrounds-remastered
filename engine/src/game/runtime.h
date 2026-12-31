@@ -7,6 +7,7 @@
 // receives the return value; parameters follow at their natural sizes (byte 1, short 2,
 // int/float/bool/pointers 4).
 #pragma once
+#include "game/sound_contact.h"
 
 #include <algorithm>
 #include <array>
@@ -810,6 +811,38 @@ public:
 	GameObject *vcr_ui = nullptr;
 	uint32_t vcr_handle = 0;
 	bool vcr_shown = false;
+    // Playback presentation only. Does not participate in simulation or replay data.
+    struct ReplaySoundTransport {
+        uint64_t cut=0;
+        uint32_t cursor=0, presentation_reset_ms=0;
+        bool active=false, reversing=false, quiet_leader=false;
+        void begin() { active=true; reversing=quiet_leader=false; cursor=0; }
+        void end() { if (active) ++cut; active=false; reversing=quiet_leader=false; cursor=0; }
+        void seek(uint32_t wall_ms,bool backward) {
+            if (!active) return;
+            ++cut;
+            if (backward) {
+                quiet_leader=true;
+                presentation_reset_ms=wall_ms;
+            }
+        }
+        void reverse(bool value,uint32_t wall_ms) {
+            if (active && value && !reversing) seek(wall_ms,true);
+            if (active && !value && reversing) presentation_reset_ms=wall_ms;
+            reversing=active && value;
+        }
+        void at(uint32_t now,uint32_t wall_ms) {
+            if (now<cursor && !reversing) seek(wall_ms,true);
+            cursor=now;
+        }
+        bool drop_rebuilt_leader(uint32_t wall_ms) {
+            // The leaderboard can announce asynchronously as the old session
+            // state settles. Drop only its first fresh lead cue in that window.
+            if (!active || !quiet_leader || wall_ms-presentation_reset_ms>3000) return false;
+            quiet_leader=false;
+            return true;
+        }
+    } replay_sound;
 	std::function<void(GameObject *ui)> show_vcr;
 	std::function<void()> close_ui_stack;
 	// DE_CAppManager::NextUIManager / GetUIManager: the script objects of the pages the app has
@@ -911,8 +944,11 @@ public:
 		std::array<float, 3> pos{0, 0, 0};
 		float hotspot = 0, falloff = 0, volume = 1, frequency = 1;
 		bool positional = true;
+		bool replay_leader_announcement = false;
+		SoundContact contact{};
 	};
 	std::vector<SoundRequest> sound_requests;
+	SoundContactHistory sound_contacts;
 	GameObject *music_player = nullptr;  // MusicPlayerActor()
 	GameObject *music_player_actor();
 	// Particle effects (generator instances per drawing actor), stepped every game frame.

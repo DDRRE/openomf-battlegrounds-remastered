@@ -17,6 +17,7 @@
 #include <cctype>
 
 #include "game/session.h"
+#include "game/sound_contact_hooks.h"
 #include "game/impulses.h"
 #include "game/descriptions.h"
 
@@ -778,7 +779,10 @@ void register_script_natives(World &w) {
 			r.falloff = c.arg<float>(3);
 			r.volume = c.arg<float>(4);
 			if (with_frequency) r.frequency = c.arg<float>(5);
-			if (r.noise && scene_audible(c.world, c.owner())) c.world.sound_requests.push_back(r);
+			if (r.noise && scene_audible(c.world, c.owner())) {
+				r.contact=contact_of_sound(c);
+				c.world.sound_requests.push_back(r);
+			}
 			c.ret_u32(0);  // the speaker sphere is not modelled
 		});
 	}
@@ -787,7 +791,14 @@ void register_script_natives(World &w) {
 		r.noise = c.arg_object(0);
 		r.volume = c.arg<float>(1);
 		r.positional = false;
-		if (r.noise && scene_audible(c.world, c.owner())) c.world.sound_requests.push_back(r);
+        if (c.world.replay_sound.active) {
+            const auto *m=c.ex.current_method();
+            r.replay_leader_announcement=m && m->cm && m->cm->signature=="BAnnouncer:AnnounceInTheLead(int)";
+        }
+		if (r.noise && scene_audible(c.world, c.owner())) {
+			r.contact=contact_of_sound(c);
+			c.world.sound_requests.push_back(r);
+		}
 		c.ret_u32(0);
 	});
 	stub("CStreamNoise::PlaySoundEvenOutOfFocus()");
