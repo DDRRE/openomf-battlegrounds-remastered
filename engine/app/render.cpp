@@ -1,4 +1,5 @@
 #include "render.h"
+#include "relit.h"
 
 #include <algorithm>
 #include <cmath>
@@ -99,7 +100,22 @@ uniform int bump_on;
 uniform vec4 bump_matrix;
 uniform float out_scale;    // the glow layer's blend factor (GlowFactor / SpecularFactor)
 uniform float fog_density;  // the glow layer's black exponential fog (D3DFOG_EXP)
-out vec4 color;
+layout(location = 0) out vec4 color;
+layout(location = 1) out vec4 surface;
+uniform float surface_type;
+uniform bool projectile_shell;
+uniform int paint_stages;
+layout(location = 3) out vec4 focusMask;
+layout(location = 4) out vec2 paintMask;
+uniform float horizon_layer;
+uniform float fixture_gain;
+uniform int training_material;
+uniform int arctic_material;
+uniform float projectile_falloff;
+)"
+#include "pyros_fire_colour.inc"
+#include "arctic_surface.inc"
+R"(
 vec4 sample_stage(int i, vec2 uv) {
 	if (is_env[i] != 0) {
 		if (has_env == 0) return vec4(0.0);
@@ -124,6 +140,7 @@ vec4 lightmap_at(vec2 uv) {
 	return texture(lightmap, uv);
 }
 void main() {
+	paintMask = vec2(0);
 	if (splash != 0) {
 		vec3 d = v_pos - splash_pos;
 		vec4 v = vec4(0.0);
@@ -142,13 +159,33 @@ void main() {
 			v *= texture(shadow_atten, clamp(at, 0.0, 1.0));
 		}
 		// No facing test: the pass draws the touched polygons the camera sees (D3DCULL_CW).
-		color = vec4(splash_colour * v.rgb, v.a * splash_alpha);
+		// Large projectile lights use an additive texture in two
+		// planes. Give them a smaller pool of reflected light without
+		// shrinking the projectile, touching the light or changing its
+		// contribution to fighter lighting.
+		float k=1.;
+		if (projectile_falloff>0.) {
+			float pool=1.-smoothstep(.0,.27,length(d)/splash_radius);
+			k=mix(1.,.087+.034*pool*pool,projectile_falloff);
+		}
+		color = vec4(splash_colour * v.rgb*k, v.a * splash_alpha);
 		return;
 	}
 	vec4 c = vec4(1.0);
 	for (int i = 0; i < 4; ++i) {
 		if (i >= stages) break;
 		vec4 t = sample_stage(i, v_uv[i]);
+		if ((paint_stages & (1 << i)) != 0) {
+			if (i==0 && surface_type<0.) {
+				// Read metal pigment before lights, environment stages, or
+				// particles can make a gold panel look blue or neutral.
+				vec3 pigment=t.rgb/(max(t.r,max(t.g,t.b))+.01);
+				float gold=smoothstep(.15,.43,pigment.r-pigment.b)*smoothstep(.08,.31,pigment.g-pigment.b)
+				          *smoothstep(.02,.11,pigment.r-pigment.g);
+				paintMask=vec2(t.a,gold);
+			}
+			t.a=1.;
+		}
 		// A multiplying stage whose image has alpha uses that alpha as its colour too
 		// (COLORARG1 = TEXTURE | ALPHAREPLICATE, CStage flag 0x20).
 		if (mode[i] == 2 && has_alpha[i] != 0) t.rgb = vec3(t.a);
@@ -179,8 +216,58 @@ void main() {
 		c.rgb *= 0.45 + 0.6 * d;
 	}
 	if (pass_mode == 0) c.a = 1.0;
+	// Warm metal and the short ramp have distinct materials in Practice.
+	// Preserve the paint texture and additive light response on both.
+	if (training_material==1) {
+		if (pass_mode==0) {
+			// Keep the cream top of the practice stripe distinct from its gold bevel.
+			// Position derivatives recover the face normal before smooth shading.
+			vec3 face = cross(dFdx(v_pos), dFdy(v_pos));
+			if (face.y*face.y <= .94*dot(face,face)) c.rgb*=vec3(.50,.374,.143);
+		}
+		if (pass_mode==1) c.rgb*=vec3(.62,.411,.114);
+	} else if (training_material==2 && pass_mode==0) c.rgb*=vec3(1.48,1.29,.97);
+	else if (training_material==3 && pass_mode==0) c.rgb*=vec3(1.12,1.06,.86);
+	if (fixture_gain<0.) c.rgb*=1.+fixture_gain;
+	if (fixture_gain>0.) {
+		// Only the authored Practice light panel feeds this glow. Leave
+		// the support and the unlit part of the source texture intact.
+		float light=smoothstep(.15,.48,dot(c.rgb,vec3(.27,.61,.12)));
+		c.rgb+=vec3(1.43,1.35,1.31)*light*fixture_gain;
+	}
+	if (pyros_fire_colour>0.) c.rgb=gradePyrosFire(c.rgb);
+	if (arctic_material==1) c.rgb=arcticSky(c.rgb,normalize(v_pos-eye));
+	if (arctic_material==2) c.rgb=arcticIce(c.rgb,v_pos,v_normal,eye);
 	c.rgb *= out_scale * exp(-fog_density * length(v_pos - eye));
 	color = c;
+	// White protects a surface. Only authored skyline surfaces
+	// recede. Their nearer portions stay sharp, including the near side
+	// of the ring. True range stays constant on an in-place glance.
+	float coc = 0.0;
+	if (horizon_layer>0.0 && horizon_layer<=1.0) {
+		float range = length(v_pos - eye);
+		// Several towers have foundations inside the collision bounds.
+		// Preserve low, near surfaces but include their elevated windows.
+		float outside = max(smoothstep(4.0,48.0,v_pos.y), smoothstep(490.0,760.0,length(v_pos.xz)));
+		// Keep the far foundations continuous with the windows above.
+		outside = max(outside, smoothstep(595.0,865.0,range));
+		coc = horizon_layer * outside * clamp((1.0 - 330.0 / max(1.0,range)) * 1.34, 0.0, 1.0);
+	}
+	float facade = horizon_layer==.94 ? 1.0 : horizon_layer==.44 ? .5 : 0.0;
+	focusMask = vec4(horizon_layer>1.0 ? horizon_layer : 1.0-coc,facade,0.0,pass_mode == 0 || c.a > 0.0 ? 1.0 : 0.0);
+	if (surface_type != 0.0) {
+		// Normals in world space, linear eye distance signed by material.
+		vec3 n = v_normal;
+		if (dot(n,n) < 1e-8) n = cross(dFdx(v_pos), dFdy(v_pos));
+		n *= inversesqrt(max(dot(n,n), 1e-12));
+		// The normal length carries opaque finish tags without affecting
+		// signed axial depth or the direction used for lighting.
+		n *= dot(n, eye - v_pos) < 0.0 ? -1.0 : 1.0;
+		float tag=surface_type>1.5 ? 2.0 : fixture_gain<0. && surface_type>0. ? 1.4 : 1.0;
+		if (projectile_shell && surface_type==1.0) paintMask.g=1.;
+		surface = vec4(tag*n,
+		               min(surface_type,1.0) * min(65000.0, 1.0 / gl_FragCoord.w));
+	}
 }
 )";
 
@@ -211,6 +298,9 @@ GLuint cube_texture(const de::ObjectRef &cube) {
 				auto px = img.rgba();
 				glTexImage2D(GLenum(GL_TEXTURE_CUBE_MAP_POSITIVE_X + f), 0, GL_RGBA, img.width, img.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
 			}
+#ifdef OPENBG_RELIT
+			glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
+#endif
 			glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 			glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 			glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -244,9 +334,11 @@ namespace {
 struct DetailTexture {
 	GLuint t;
 	int w, h;
+	bool arena;
 };
 std::vector<DetailTexture> g_detail_textures;
 int g_applied_detail = 0;
+bool g_full_arena = false;
 
 void set_detail_level(const DetailTexture &d, int detail) {
 	// SetMipMapLevel fails for a level with no pixels and the image stays at full size.
@@ -256,12 +348,12 @@ void set_detail_level(const DetailTexture &d, int detail) {
 }
 }  // namespace
 
-void detail_texture(GLuint t, const de::Image &img) {
+void detail_texture(GLuint t, const de::Image &img, bool arena) {
 	if (!t || !img.adjust_level) return;
 	forget_detail_texture(t);
-	g_detail_textures.push_back({t, img.width, img.height});
-	g_applied_detail = g_texture_detail ? *g_texture_detail : 0;
-	set_detail_level(g_detail_textures.back(), g_applied_detail);
+	g_detail_textures.push_back({t, img.width, img.height, arena});
+	const int detail = g_texture_detail ? *g_texture_detail : 0;
+	set_detail_level(g_detail_textures.back(), arena && relit::full_arena_detail() ? 0 : detail);
 }
 
 void forget_detail_texture(GLuint t) {
@@ -270,9 +362,15 @@ void forget_detail_texture(GLuint t) {
 
 void apply_texture_detail() {
 	const int detail = g_texture_detail ? *g_texture_detail : 0;
-	if (detail == g_applied_detail) return;
+	const bool full = relit::full_arena_detail();
+	if (detail == g_applied_detail && full == g_full_arena) return;
+	// Only scene materials and fighter paint use the original top mip.
+	// GUI, particles and bump maps retain the requested setting.
+	for (auto &d : g_detail_textures) {
+		if (detail != g_applied_detail || d.arena) set_detail_level(d, full && d.arena ? 0 : detail);
+	}
 	g_applied_detail = detail;
-	for (auto &d : g_detail_textures) set_detail_level(d, detail);
+	g_full_arena = full;
 }
 const bool *g_bump_enabled = nullptr;
 bool g_reflections_enabled = true;
@@ -374,7 +472,7 @@ void update_animated_textures(const std::map<std::pair<const de::ObjectsFile *, 
 	}
 }
 
-GLuint texture_of(std::map<std::pair<const de::ObjectsFile *, uint32_t>, GLuint> &textures_, const de::ObjectRef &r) {
+GLuint texture_of(std::map<std::pair<const de::ObjectsFile *, uint32_t>, GLuint> &textures_, const de::ObjectRef &r, bool arena) {
 	if (!r) {
 		return 0;
 	}
@@ -410,7 +508,7 @@ GLuint texture_of(std::map<std::pair<const de::ObjectsFile *, uint32_t>, GLuint>
 		if (!img.channels.empty()) {
 			auto px = img.rgba();
 			t = glu::texture_rgba(img.width, img.height, px.data());
-			detail_texture(t, img);
+			detail_texture(t, img, arena);
 			if (const char *dir = getenv("OPENBG_DUMP_TEXTURES")) glu::write_png((std::string(dir) + "/" + r.info().name + ".png").c_str(), img.width, img.height, px, false);
 		}
 	} catch (const std::exception &e) {
@@ -557,7 +655,10 @@ MeshScale mesh_scale(const de::World &w, const de::ObjectRef &mesh) {
 
 std::vector<MeshBatch> build_batches(const de::Mesh &mesh, const std::vector<de::Material> &materials, const de::Transform &place,
                                      const std::function<GLuint(const de::ObjectRef &)> &texture, float *lo, float *hi,
-                                     bool keep = false, const MeshScale &scale = {}, std::vector<bool> *drawn = nullptr) {
+                                     bool keep = false, const MeshScale &scale = {}, std::vector<bool> *drawn = nullptr,
+                                     bool plant_base = false, [[maybe_unused]] bool keep_reflections = false,
+                                     [[maybe_unused]] bool keep_reflection_lights = false,
+                                     ArcticMaterial arctic_receiver = ArcticMaterial::None) {
 	std::vector<MeshBatch> out;
 	const int lighting = mesh.vertex_lit() ? 1 : mesh.projector_lit() ? 2 : 0;
 	std::vector<std::array<float, 3>> wpos(mesh.vertices.size()), npos(mesh.vertices.size());
@@ -574,6 +675,10 @@ std::vector<MeshBatch> build_batches(const de::Mesh &mesh, const std::vector<de:
 	auto corner = corner_normals(mesh, npos);
 	std::vector<bool> covered(mesh.faces.size(), false);
 	float material_glow = 0;
+	int training_material = 0;
+	bool plant_floor = false;
+	bool ceiling_panel_material = false;
+	ArcticMaterial arctic_material = ArcticMaterial::None;
 	// later: not the element's first shader, which InitialSetup (Direct3D 0x2002e550) alone gives
 	// the lighting flag (8).
 	auto emit = [&](const std::vector<const de::Layer *> &pass, const std::vector<uint32_t> &faces, bool stand_in, bool overlay, bool late = false,
@@ -609,6 +714,12 @@ std::vector<MeshBatch> build_batches(const de::Mesh &mesh, const std::vector<de:
 		}
 		if (vs.empty()) return;
 		bt.stages = int(std::min<size_t>(pass.size(), 4));
+		if (bt.stages>0) {
+			if (pass[0]->name=="GM-WallComponent02" && ceiling_panel_material)
+				bt.practice_fixture=PracticeFixture::CeilingPanel;
+			else if (pass[0]->name=="GM-Window" || pass[0]->name=="GM-WallComponent02")
+				bt.practice_fixture=PracticeFixture::Boosted;
+		}
 		for (int s = 0; s < bt.stages; ++s) {
 			bt.tex[s] = pass[size_t(s)]->environment ? 0 : texture(pass[size_t(s)]->image);
 			bt.mode[s] = pass[size_t(s)]->mode;
@@ -656,6 +767,9 @@ std::vector<MeshBatch> build_batches(const de::Mesh &mesh, const std::vector<de:
 		}
 		bt.pos_mod = scale.dynamic;
 		bt.glow = material_glow;
+		bt.training_material=training_material;
+		bt.arctic_material=arctic_material;
+		bt.plant_floor=plant_floor;
 		bool reflects = false;
 		for (auto *l : pass) reflects = reflects || l->environment;
 		if (reflects) bt.specular = pass.back()->specular;
@@ -672,6 +786,22 @@ std::vector<MeshBatch> build_batches(const de::Mesh &mesh, const std::vector<de:
 		}
 		glVertexAttribPointer(6, 3, GL_FLOAT, GL_FALSE, sizeof(BatchVertex), (void *)offsetof(BatchVertex, colour));
 		for (GLuint i = 0; i < 7; ++i) glEnableVertexAttribArray(i);
+#ifdef OPENBG_RELIT
+		bt.reflection_emission=keep_reflection_lights && bt.overlay && !bt.late && !bt.top &&
+		                       bt.stages==1 && bt.mode[0]==1 && bt.tex[0] && !bt.environment[0];
+		if (keep_reflections && ((!bt.overlay && !bt.late && !bt.top && bt.mode[0]==0) || bt.reflection_emission)) {
+			bt.reflection_faces.reserve(vs.size()/3);
+			for (size_t i=0;i<vs.size();i+=3) {
+				const auto &a=vs[i], &b=vs[i+1], &c=vs[i+2];
+				const auto uv=[&](const BatchVertex &v) {
+					return std::array<float,2>{v.uv[0][0]*bt.uv_xf[0][0]+bt.uv_xf[0][2],
+					                           v.uv[0][1]*bt.uv_xf[0][1]+bt.uv_xf[0][3]};
+				};
+				bt.reflection_faces.push_back({{a.pos[0],a.pos[1],a.pos[2]}, {b.pos[0],b.pos[1],b.pos[2]},
+				    {c.pos[0],c.pos[1],c.pos[2]}, {1.f,1.f,1.f}, uv(a), uv(b), uv(c)});
+			}
+		}
+#endif
 		if (keep) {
 			bt.vertices = std::move(vs);
 			bt.source = std::move(src);
@@ -684,6 +814,12 @@ std::vector<MeshBatch> build_batches(const de::Mesh &mesh, const std::vector<de:
 		static const char *only = getenv("OPENBG_ONLY_MATERIAL");
 		if (only && m.name != only) continue;
 		material_glow = m.glow;
+		plant_floor=plant_base && m.name=="MainFloor";
+		ceiling_panel_material=m.name=="Material #41";
+		training_material = m.name=="Material #60-WL" ? 1 : m.name=="Material #63" ? 2 : m.name=="Material #59" ? 3 : 0;
+		const bool arctic_sky = arctic_receiver==ArcticMaterial::Sky && m.name=="Skywithsun";
+		const bool arctic_ice = arctic_receiver==ArcticMaterial::Ice && (m.name=="CenterFloor" || m.name=="IceFloor");
+		arctic_material = (arctic_sky || arctic_ice) ? arctic_receiver : ArcticMaterial::None;
 		std::vector<std::vector<const de::Layer *>> passes;
 		bool previous_drawn = false, dropping = false;
 		for (auto &l : m.layers) {
@@ -752,6 +888,10 @@ std::vector<MeshBatch> build_batches(const de::Mesh &mesh, const std::vector<de:
 		}
 	}
 	material_glow = 0;
+	training_material = 0;
+	arctic_material = ArcticMaterial::None;
+	plant_floor = false;
+	ceiling_panel_material = false;
 	std::vector<uint32_t> rest;
 	for (uint32_t i = 0; i < mesh.faces.size(); ++i) {
 		if (!covered[i]) rest.push_back(i);
@@ -888,12 +1028,30 @@ void draw_batch_list(GLuint prog, const std::vector<const MeshBatch *> &batches,
 	static const char *tex_names[4] = {"tex0", "tex1", "tex2", "tex3"};
 	for (int i = 0; i < 4; ++i) glUniform1i(glGetUniformLocation(prog, tex_names[i]), i);
 	glUniform1i(glGetUniformLocation(prog, "env"), 4);
+#ifdef OPENBG_RELIT
+	const GLint horizon_uniform = relit::drawing && relit::horizon_active() ? glGetUniformLocation(prog,"horizon_layer") : -1;
+#endif
+	const GLint paint_uniform = glGetUniformLocation(prog,"paint_stages");
+	const GLint arctic_uniform = glGetUniformLocation(prog,"arctic_material");
+	const GLint shell_uniform = glGetUniformLocation(prog,"projectile_shell");
+	const bool arctic_active = relit::arctic_materials() && !g_glow_occluders;
+	const bool mark_projectile = relit::tag_practice_projectile() && !g_glow_occluders;
+	unsigned paint_stages = ~0u;
+	int arctic_value = -1;
+	int shell_value = -1;
 	for (const MeshBatch *bp : batches) {
 		const MeshBatch &b = *bp;
+		if (paint_stages!=b.paint_stages) {
+			paint_stages=b.paint_stages;
+			glUniform1i(paint_uniform,int(paint_stages));
+		}
 		if (phase >= 0 && b.late != (phase == 1)) continue;
 		GLuint cube = g_specular_pass ? (b.specular_cube ? b.specular_cube : g_specular) : (b.cube ? b.cube : g_environment);
 		glActiveTexture(GL_TEXTURE4);
 		glBindTexture(GL_TEXTURE_CUBE_MAP, cube);
+#ifdef OPENBG_RELIT
+		if (cube && relit::drawing) relit::environment_filter();
+#endif
 		glUniform1i(glGetUniformLocation(prog, "has_env"), cube != 0);
 		glUniform1i(glGetUniformLocation(prog, "bumpmap"), 6);
 		glActiveTexture(GL_TEXTURE6);
@@ -931,6 +1089,9 @@ void draw_batch_list(GLuint prog, const std::vector<const MeshBatch *> &batches,
 		for (int i = 0; i < 4; ++i) {
 			glActiveTexture(GL_TEXTURE0 + GLenum(i));
 			glBindTexture(GL_TEXTURE_2D, b.tex[i]);
+#ifdef OPENBG_RELIT
+			if (relit::drawing) relit::filter(i, b.tex[i]);
+#endif
 			has_tex[i] = b.tex[i] != 0;
 			is_env[i] = b.environment[i];
 			mode[i] = b.mode[i];
@@ -944,6 +1105,29 @@ void draw_batch_list(GLuint prog, const std::vector<const MeshBatch *> &batches,
 		glUniform4fv(glGetUniformLocation(prog, "colour"), 4, &b.colour[0][0]);
 		int pass_mode = b.stages ? b.mode[0] : 0;
 		glUniform1i(glGetUniformLocation(prog, "pass_mode"), pass_mode);
+		glUniform1f(glGetUniformLocation(prog, "pyros_fire_colour"),
+		           b.pyros_fire && !g_glow_occluders ? relit::pyros_fire_colour() : 0.f);
+		const int shell=mark_projectile && b.pyros_fire && pass_mode==0 && !b.overlay && !b.top && !b.late;
+		if (shell_value!=shell) {
+			shell_value=shell;
+			glUniform1i(shell_uniform,shell_value);
+		}
+		glUniform1i(glGetUniformLocation(prog,"training_material"),relit::arena_light()>0.f && !g_glow_occluders ? b.training_material : 0);
+		ArcticMaterial material = b.arctic_material;
+		if (!arctic_active || b.overlay || b.top || b.late || pass_mode!=0 ||
+		    (material==ArcticMaterial::Ice && !g_reflections_enabled)) material=ArcticMaterial::None;
+		if (arctic_value!=static_cast<int>(material)) {
+			arctic_value=static_cast<int>(material);
+			glUniform1i(arctic_uniform,arctic_value);
+		}
+		float fixture_gain = 0.f;
+		if (b.source_actor && !b.overlay && pass_mode==0 && !g_glow_occluders) {
+			const float light = relit::arena_light();
+			if (b.practice_fixture==PracticeFixture::Boosted) fixture_gain=light;
+			// Retain the three lights in the authored texture and the dark lip below the panel.
+			if (b.practice_fixture==PracticeFixture::CeilingPanel) fixture_gain=-.16f*light;
+		}
+		glUniform1f(glGetUniformLocation(prog,"fixture_gain"),fixture_gain);
 		glUniform1i(glGetUniformLocation(prog, "stand_in_light"), b.stand_in_light);
 		glUniform1i(glGetUniformLocation(prog, "lighting"), b.lighting);
 		if (b.lighting == 1 && !at) {
@@ -969,8 +1153,34 @@ void draw_batch_list(GLuint prog, const std::vector<const MeshBatch *> &batches,
 			set_cull(true);
 		}
 		glBindVertexArray(b.vao);
+#ifdef OPENBG_RELIT
+		if (relit::drawing) {
+			relit::write_surface(!no_depth_write && !top);
+			if (horizon_uniform>=0) {
+				glUniform1f(horizon_uniform, relit::layer_ids() ? float(b.source_actor) : (!no_depth_write && !top ? b.horizon : 0.f));
+				// The building's extra lighting passes must not overwrite its
+				// own depth classification. Other overlays can only add protection.
+				relit::write_focus((!relit::layer_ids() && !b.source_actor) || (!no_depth_write && !top));
+			}
+			if (b.plant_floor && !no_depth_write && !top && !g_glow_occluders) relit::note_plant_floor();
+			if (b.city_deck && !no_depth_write && !top && !g_glow_occluders && relit::tag_city_deck()) {
+				const GLint type = glGetUniformLocation(prog, "surface_type");
+				glUniform1f(type, 2.f);
+				glDrawArrays(GL_TRIANGLES, 0, b.count);
+				glUniform1f(type, 1.f);
+				continue;
+			}
+		}
+#endif
 		glDrawArrays(GL_TRIANGLES, 0, b.count);
 	}
+#ifdef OPENBG_RELIT
+	if (relit::drawing) {
+		relit::write_surface(false);
+		relit::write_focus(false);
+		relit::reset_filter();
+	}
+#endif
 	glDisable(GL_CULL_FACE);
 	glDisable(GL_BLEND);
 	glEnable(GL_DEPTH_TEST);
@@ -1193,6 +1403,9 @@ void draw_splashes(GLuint prog, const std::vector<SplashTarget> &targets) {
 		glUniform3fv(glGetUniformLocation(prog, "splash_pos"), 1, shape.pos.data());
 		glUniform3fv(glGetUniformLocation(prog, "splash_colour"), 1, c.data());
 		glUniform1f(glGetUniformLocation(prog, "splash_radius"), shape.outer);
+		float damping = !blend && l.shape == SceneLight::kSphere ? relit::arena_light()*l.spill_control : 0.f;
+		if (l.projectile_source) damping *= relit::projectile_spill_damping();
+		glUniform1f(glGetUniformLocation(prog,"projectile_falloff"), damping);
 		glUniform1f(glGetUniformLocation(prog, "splash_far"), shape.outer);
 		glUniform1f(glGetUniformLocation(prog, "splash_near"), shape.near_begin);
 		glUniform1f(glGetUniformLocation(prog, "splash_tan"), std::tan(std::clamp(shape.penumbra, 1.0f, 89.0f) * 0.017453292f));
@@ -1306,6 +1519,9 @@ void use_mesh_program(GLuint prog, const float *vp, const float *eye) {
 	glUseProgram(prog);
 	glUniform1f(glGetUniformLocation(prog, "out_scale"), 1);
 	glUniform1f(glGetUniformLocation(prog, "fog_density"), 0);
+#ifdef OPENBG_RELIT
+	glUniform1f(glGetUniformLocation(prog, "surface_type"), relit::drawing ? (relit::robot ? -1.0f : 1.0f) : 0.0f);
+#endif
 	glUniformMatrix4fv(glGetUniformLocation(prog, "vp"), 1, GL_FALSE, vp);
 	glUniform3fv(glGetUniformLocation(prog, "eye"), 1, eye);
 }
@@ -1313,6 +1529,7 @@ void use_mesh_program(GLuint prog, const float *vp, const float *eye) {
 }  // namespace
 
 void set_transparent_sink(std::vector<DeferredDraw> *sink) { g_sink = sink; }
+GLuint environment_map() { return g_environment; }
 void set_top_sink(std::vector<DeferredDraw> *sink) { g_top_sink = sink; }
 void set_glow_occluders(bool on) { g_glow_occluders = on; }
 
@@ -1367,6 +1584,9 @@ GLuint load_environment(const de::World &world, const de::ObjectsFile &file) {
 				auto px = img.rgba();
 				glTexImage2D(GLenum(GL_TEXTURE_CUBE_MAP_POSITIVE_X + f), 0, GL_RGBA, img.width, img.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
 			}
+#ifdef OPENBG_RELIT
+			glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
+#endif
 			glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 			glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 			glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -1408,6 +1628,50 @@ static std::set<uint32_t> surface_meshes(const de::ObjectsFile &file, uint32_t e
 	return out;
 }
 
+#ifdef OPENBG_RELIT
+static uint64_t reflection_serial = 0;
+
+// Read only an already uploaded small mip when the scene tree is built.
+// The main camera still supplies exact texture and lighting at visible hits.
+static std::array<float,3> reflection_swatch(GLuint texture,ReflectionAtlas &atlas,int &tile) {
+	std::array<float,3> result{.18f,.18f,.18f};
+	if (!texture) return result;
+	constexpr int size=ReflectionAtlas::tile_size, columns=ReflectionAtlas::columns, width=ReflectionAtlas::size;
+	glBindTexture(GL_TEXTURE_2D,texture);
+	GLint base=0;
+	glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_BASE_LEVEL,&base);
+	for (int level=base;level<base+16;++level) {
+		GLint w=0,h=0;
+		glGetTexLevelParameteriv(GL_TEXTURE_2D,level,GL_TEXTURE_WIDTH,&w);
+		glGetTexLevelParameteriv(GL_TEXTURE_2D,level,GL_TEXTURE_HEIGHT,&h);
+		if (!w || !h) break;
+		if (w>size || h>size) continue;
+		GLint alignment=4;
+		glGetIntegerv(GL_PACK_ALIGNMENT,&alignment);
+		glPixelStorei(GL_PACK_ALIGNMENT,1);
+		std::array<GLubyte,size*size*4> pixels{};
+		glGetTexImage(GL_TEXTURE_2D,level,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
+		glPixelStorei(GL_PACK_ALIGNMENT,alignment);
+		result={};
+		for (int i=0;i<w*h;++i) for (int k=0;k<3;++k) {
+			const float v=pixels[size_t(i)*4+k]/255.f;
+			result[size_t(k)]+=v*v/float(w*h);
+		}
+		if (tile>=0) {
+			const int left=(tile%columns)*size, top=(tile/columns)*size;
+			for (int y=0;y<size;++y) for (int x=0;x<size;++x) {
+				const size_t src=(size_t(y*h/size)*w+x*w/size)*4;
+				const size_t dst=(size_t(top+y)*width+left+x)*4;
+				std::memcpy(atlas.rgba.data()+dst,pixels.data()+src,4);
+			}
+		}
+		return result;
+	}
+	tile=-1;
+	return result;
+}
+#endif
+
 void ArenaRenderer::load(const de::World &world, const std::string &stem, int environment) {
 	prog_ = glu::program(kArenaVS, kArenaFS);
 	const de::ObjectsFile *file = world.file(stem);
@@ -1437,6 +1701,9 @@ void ArenaRenderer::load(const de::World &world, const std::string &stem, int en
 		}
 	}
 	auto tex = [this](const de::ObjectRef &r) { return texture(r); };
+#ifdef OPENBG_RELIT
+	reflection_revision=++reflection_serial;
+#endif
 	auto parents = file->parents();
 	for (auto &item : de::collect_scene(world, *file)) {
 		std::vector<uint32_t> chain;
@@ -1451,6 +1718,7 @@ void ArenaRenderer::load(const de::World &world, const std::string &stem, int en
 		}
 		static const bool debug = getenv("OPENBG_DEBUG_MATERIALS") != nullptr;
 		if (debug) {
+			fprintf(stderr,"[layer] %u %s\n",item.actor_index+2,file->objects()[item.actor_index].name.c_str());
 			float l[3] = {1e30f, 1e30f, 1e30f}, h[3] = {-1e30f, -1e30f, -1e30f};
 			for (auto &v : item.mesh.vertices) {
 				auto w = item.world.apply(v);
@@ -1466,10 +1734,35 @@ void ArenaRenderer::load(const de::World &world, const std::string &stem, int en
 			ms.dynamic = nullptr;
 		}
 		std::vector<bool> drawn;
-		for (auto &b : build_batches(item.mesh, item.materials, item.world, tex, lo, hi, false, ms, &drawn)) {
+		const auto &actor = file->objects()[item.actor_index].name;
+		const bool plant_base = stem=="PowerPlant" && actor=="PowerPlantBaseGeometry";
+		ArcticMaterial arctic_receiver = ArcticMaterial::None;
+		if (stem=="Iceberg") {
+			if (actor=="SkyandWaterDepth") arctic_receiver=ArcticMaterial::Sky;
+			if (actor=="Center" || actor=="BaseIcebergRing") arctic_receiver=ArcticMaterial::Ice;
+		}
+		for (auto &b : build_batches(item.mesh, item.materials, item.world, tex, lo, hi, false, ms, &drawn,
+		                            plant_base, true, stem=="City", arctic_receiver)) {
 			b.position_static = item.position_static;
+			// Select by scene ownership, never by screen colour, actor index
+			// or generic distance. Other arenas opt in only after review.
+			b.source_actor=item.actor_index+2;
+			b.city_deck=stem=="City" && actor=="FightingSurface";
+			if (stem!="PracticeArena" || actor!="FightingSurface") b.training_material=0;
+			if (stem!="PracticeArena" || actor!="HighDetail") b.practice_fixture=PracticeFixture::None;
+			b.horizon = stem == "City" && (actor == "FillerBuildings" || actor == "CityBackDrop" ||
+			    actor == "ObservationBuilding" || actor == "Waterbuilding" || actor == "RoundBuilding" ||
+			    actor == "FireBuilding" || actor == "Sky" || actor == "Highway" || actor == "TrainTube01" ||
+			    actor == "Holographic bilboard" || actor == "FloatingLightPlatform" ||
+			    actor == "Sparta" || actor == "StockCrap" || actor == "Roads" || actor == "StaticCars01");
+			// Keep the nearer landmark and torches readable against the towers.
+			if (b.horizon && actor=="FireBuilding") b.horizon=.44f;
+			if (b.horizon && (actor=="FillerBuildings" || actor=="RoundBuilding" ||
+			    actor=="ObservationBuilding" || actor=="Waterbuilding")) b.horizon=.94f;
+			has_horizon |= b.horizon>0.f;
+			if (b.horizon && !b.overlay && getenv("OPENBG_CAPTURE_DEPTH")) fprintf(stderr, "[horizon] %s verts%d overlay%d late%d\n", actor.c_str(), b.count,int(b.overlay),int(b.late));
 			triangles += size_t(b.count) / 3;
-			batches_.push_back(b);
+			batches_.push_back(std::move(b));
 			chains_.push_back(chain);
 		}
 		if (item.mesh.projector_lit()) {
@@ -1483,6 +1776,7 @@ void ArenaRenderer::load(const de::World &world, const std::string &stem, int en
 
 void ArenaRenderer::set_moving(const std::set<uint32_t> &actors) {
 	if (actors == moving_) return;
+	const auto before=batches_.size();
 	moving_ = actors;
 	// Actors only ever start moving, so their batches are simply dropped.
 	size_t k = 0;
@@ -1494,6 +1788,11 @@ void ArenaRenderer::set_moving(const std::set<uint32_t> &actors) {
 		++k;
 	}
 	batches_.resize(k);
+#ifdef OPENBG_RELIT
+	if (k!=before) reflection_revision=++reflection_serial;
+#else
+	(void)before;
+#endif
 	chains_.resize(k);
 	// A position-static actor's target stays where its vertices were placed; ActorMeshRenderer
 	// gives the others theirs.
@@ -1509,12 +1808,47 @@ void ArenaRenderer::set_moving(const std::set<uint32_t> &actors) {
 	target_chains_.resize(k);
 }
 
+#ifdef OPENBG_RELIT
+void ArenaRenderer::reflection_geometry(std::vector<ReflectionTriangle> &out,std::vector<ReflectionTriangle> &emission,
+                                       ReflectionAtlas &atlas) const {
+	constexpr int width=ReflectionAtlas::size, columns=ReflectionAtlas::columns;
+	atlas.rgba.assign(size_t(width)*width*4,128);
+	std::map<GLuint,std::pair<std::array<float,3>,int>> swatches;
+	int next=0;
+	GLint bound=0;
+	glGetIntegerv(GL_TEXTURE_BINDING_2D,&bound);
+	for (const auto &b : batches_) {
+		if (b.reflection_faces.empty()) continue;
+		auto [sample,added]=swatches.try_emplace(b.tex[0]);
+		if (added) {
+			int tile=b.tex[0] && next<columns*columns ? next : -1;
+			const auto colour=reflection_swatch(b.tex[0],atlas,tile);
+			if (tile>=0) ++next;
+			sample->second={colour,tile};
+		}
+		auto [light,tile]=sample->second;
+		for (float &c : light) c*=1.f+std::clamp(b.glow*.16f,0.f,1.2f);
+		if (b.practice_fixture==PracticeFixture::CeilingPanel) { light={1.65f,1.43f,1.13f}; tile=-1; }
+		if (b.practice_fixture==PracticeFixture::Boosted) { light={.28f,.37f,.49f}; tile=-1; }
+		auto &destination=b.reflection_emission ? emission : out;
+		for (auto face : b.reflection_faces) {
+			face.colour=light;
+			face.tile=tile;
+			destination.push_back(face);
+		}
+	}
+	glBindTexture(GL_TEXTURE_2D,GLuint(bound));
+}
+#endif
+
 void ArenaRenderer::set_light_owners(const std::function<const void *(const std::vector<uint32_t> &chain)> &owner_of) {
 	for (size_t i = 0; i < batches_.size(); ++i) batches_[i].light_owner = owner_of(chains_[i]);
 	for (size_t i = 0; i < targets_.size(); ++i) targets_[i].light_owner = owner_of(target_chains_[i]);
 }
 
 void ArenaRenderer::draw(const float *vp, const float *eye) {
+	// The frontend also draws a view while no session arena is loaded.
+	if (!prog_) return;
 	use_mesh_program(prog_, vp, eye);
 	glUniformMatrix4fv(glGetUniformLocation(prog_, "model"), 1, GL_FALSE, kIdentity);
 	++g_arena_draws;
@@ -1527,7 +1861,7 @@ void ArenaRenderer::draw(const float *vp, const float *eye) {
 
 // The glow-layer passes of `batches` (see ArenaRenderer::draw_glow); a specular one only when the
 // arena has a specular cube (CubeSpecularEnvironmentImage).
-static void draw_glow_batches(GLuint prog_, const std::vector<MeshBatch> &batches_, const std::array<float, 3> *at, const void *owner = nullptr) {
+static void draw_glow_batches(GLuint prog_, const std::vector<MeshBatch> &batches_, const std::array<float, 3> *at, const void *owner = nullptr, bool specular_only = false) {
 	if (g_glow_occluders) {
 		std::vector<const MeshBatch *> opaque;
 		for (auto &b : batches_) {
@@ -1540,6 +1874,7 @@ static void draw_glow_batches(GLuint prog_, const std::vector<MeshBatch> &batche
 	for (auto &b : batches_) {
 		if (b.glow <= 0 && (b.specular <= 0 || !g_specular)) continue;
 		bool specular = b.glow <= 0;
+		if (specular_only && !specular) continue;
 		static const bool dbg = getenv("OPENBG_DEBUG_GLOW") != nullptr;
 		static int shown = 0;
 		if ((dbg && shown < 40) || g_capture) {
@@ -1552,7 +1887,7 @@ static void draw_glow_batches(GLuint prog_, const std::vector<MeshBatch> &batche
 		// The batch without its kept vertices (only the GL state is needed).
 		one[0] = MeshBatch{};
 		auto &c = one[0];
-		c.vao = b.vao, c.vbo = b.vbo, c.count = b.count, c.stages = b.stages;
+		c.vao = b.vao, c.vbo = b.vbo, c.count = b.count, c.stages = b.stages, c.paint_stages = b.paint_stages;
 		for (int k = 0; k < 4; ++k) {
 			c.tex[k] = b.tex[k], c.mode[k] = b.mode[k], c.environment[k] = b.environment[k], c.alpha[k] = b.alpha[k];
 			memcpy(c.colour[k], b.colour[k], sizeof c.colour[k]);
@@ -1580,12 +1915,13 @@ static void draw_glow_batches(GLuint prog_, const std::vector<MeshBatch> &batche
 // ones take a quarter of it, clamped to 1, and fade into black exponential fog (density 0.0007;
 // 0.7 for AddToLightMap passes); the SpecularFactor ones (flag 0x800) take it whole, no fog.
 void ArenaRenderer::draw_glow(const float *vp, const float *eye) {
+	if (!prog_) return;
 	use_mesh_program(prog_, vp, eye);
 	glUniformMatrix4fv(glGetUniformLocation(prog_, "model"), 1, GL_FALSE, kIdentity);
 	draw_glow_batches(prog_, batches_, nullptr);
 }
 
-GLuint ArenaRenderer::texture(const de::ObjectRef &r) { return texture_of(textures_, r); }
+GLuint ArenaRenderer::texture(const de::ObjectRef &r) { return texture_of(textures_, r, true); }
 
 float ArenaRenderer::floor_height(float x, float z, float from_y) const {
 	float best = -1e30f;
@@ -1642,6 +1978,39 @@ std::optional<std::array<float, 3>> ArenaRenderer::segment_point(const std::arra
 
 namespace {
 de::Image paint_image(const de::Image &src, const FighterRenderer::Paint &paint, bool reflection, const std::vector<de::Image> &scaled = {}, const std::vector<de::Image> &statics = {});
+
+void paint_ref_key(std::string &key, const de::ObjectRef &ref) {
+	key += std::to_string(ref.file ? ref.file->serial() : 0) + ":" + std::to_string(ref.index) + ";";
+}
+
+void append_paint_key(std::string &key, const FighterRenderer::Paint &paint) {
+	for (const auto &row : paint) key.append(reinterpret_cast<const char *>(row.data()), row.size() * sizeof(float));
+}
+
+std::string paint_texture_key(const de::ObjectRef &image, const FighterRenderer::Paint &paint,
+                              const std::string &scaled, const std::string &statics) {
+	std::string key;
+	paint_ref_key(key, image);
+	append_paint_key(key, paint);
+	return key + scaled + "|" + statics;
+}
+}
+
+void ActorMeshRenderer::remember_paint(std::string key, const de::Image &image, const std::vector<uint8_t> &rgba) {
+	constexpr size_t max_bytes = 16 * 1024 * 1024;
+	constexpr size_t max_images = 32;
+	if (rgba.size() > max_bytes || painted_.contains(key) ||
+	    std::ranges::find(ready_paint_, key, &PaintPixels::key) != ready_paint_.end()) return;
+	while (ready_paint_.size() == max_images || rgba.size() > max_bytes - ready_paint_bytes_) {
+		ready_paint_bytes_ -= ready_paint_.front().rgba.size();
+		ready_paint_.pop_front();
+	}
+	de::Image format;
+	format.width = image.width;
+	format.height = image.height;
+	format.adjust_level = image.adjust_level;
+	ready_paint_.push_back({std::move(key), std::move(format), rgba});
+	ready_paint_bytes_ += rgba.size();
 }
 
 void ActorMeshRenderer::draw(const de::World &data, const std::vector<Item> &actors, const float *vp, const float *eye) {
@@ -1662,11 +2031,6 @@ void ActorMeshRenderer::draw(const de::World &data, const std::vector<Item> &act
 	auto ref_key = [](std::string &out, const de::ObjectRef &r) {
 		char buf[48];
 		snprintf(buf, sizeof buf, "%p:%u;", static_cast<const void *>(r.file), r.index);
-		out += buf;
-	};
-	auto paint_key = [](std::string &out, const Paint &p) {
-		char buf[160];
-		snprintf(buf, sizeof buf, "%g,%g,%g,%g,%g,%g,%g,%g,%g;", p[0][0], p[0][1], p[0][2], p[1][0], p[1][1], p[1][2], p[2][0], p[2][1], p[2][2]);
 		out += buf;
 	};
 	for (size_t ai = 0; ai < actors.size(); ++ai) {
@@ -1700,9 +2064,11 @@ void ActorMeshRenderer::draw(const de::World &data, const std::vector<Item> &act
 				ref_key(key, manager);
 				ref_key(key, c->image);
 				if (c->paint) {
-					paint_key(key, *c->paint);
-					for (auto &sc : c->scaled) ref_key(key, sc);
-					for (auto &sc : c->statics) ref_key(key, sc);
+					key += 'P';
+					append_paint_key(key, *c->paint);
+					for (auto &sc : c->scaled) paint_ref_key(key, sc);
+					key += '/';
+					for (auto &sc : c->statics) paint_ref_key(key, sc);
 				}
 				chosen.emplace(std::make_pair(manager.file, manager.index), std::move(*c));
 			}
@@ -1724,13 +2090,20 @@ void ActorMeshRenderer::draw(const de::World &data, const std::vector<Item> &act
 					paint = paint_of(r);
 				}
 				if (!paint) return texture_of(textures_, r);
-				std::string pkey;
-				ref_key(pkey, r);
-				paint_key(pkey, *paint);
+				std::string scaled_key, static_key;
 				const std::vector<de::ObjectRef> none;
-				for (const de::ObjectRef &sc : scaled ? *scaled : none) ref_key(pkey, sc);
-				for (const de::ObjectRef &sc : statics ? *statics : none) ref_key(pkey, sc);
+				for (const auto &sc : scaled ? *scaled : none) paint_ref_key(scaled_key, sc);
+				for (const auto &st : statics ? *statics : none) paint_ref_key(static_key, st);
+				auto pkey = paint_texture_key(r, *paint, scaled_key, static_key);
 				if (auto pt = painted_.find(pkey); pt != painted_.end()) return pt->second;
+				auto ready = std::ranges::find(ready_paint_, pkey, &PaintPixels::key);
+				if (ready != ready_paint_.end()) {
+					GLuint texture = glu::texture_rgba(ready->format.width, ready->format.height, ready->rgba.data());
+					detail_texture(texture, ready->format);
+					ready_paint_bytes_ -= ready->rgba.size();
+					ready_paint_.erase(ready);
+					return painted_[std::move(pkey)] = texture;
+				}
 				std::vector<de::Image> scaled_images, static_images;
 				for (const de::ObjectRef &sc : scaled ? *scaled : none) {
 					try {
@@ -1771,6 +2144,21 @@ void ActorMeshRenderer::draw(const de::World &data, const std::vector<Item> &act
 					std::vector<bool> drawn;
 					MeshScale ms = mesh_scale(data, m);
 					auto b = build_batches(mesh, materials, de::Transform{}, tex, nullptr, nullptr, false, ms, &drawn);
+					// Rotating Sparta, traffic and trains also have live copies.
+					const auto &actor=a.actor.info().name;
+					if (a.actor.file->master().name == "Pyros" && actor == "SuperFireBallSphere" &&
+					    m.info().name == "SuperFireBallSphere Mesh") {
+						for (auto &part : b)
+							part.pyros_fire = part.stages == 2 && part.mode[0] == 0 && part.mode[1] == 2;
+					}
+					if (a.actor.file && ((a.actor.file->master().name=="City" &&
+					    (actor.starts_with("TrainCar") || actor=="trainCar04" || actor=="Sparta")) ||
+					    a.actor.file->master().name=="Flyers")) {
+						for (auto &part:b) {
+							part.horizon=1.f;
+							part.source_actor=a.actor.index+2;
+						}
+					}
 					all.insert(all.end(), b.begin(), b.end());
 					if (mesh.projector_lit() && !mesh_targets_.count({m.file, m.index})) {
 						mesh_targets_.emplace(std::make_pair(m.file, m.index), make_projector_target(mesh, m, de::Transform{}, ms.fixed, drawn));
@@ -1984,6 +2372,8 @@ void FighterRenderer::load(const de::World &world, const de::ObjectsFile &f, con
 	// the filter's scaled list.
 	scaled_.clear();
 	static_.clear();
+	scaled_key_.clear();
+	static_key_.clear();
 	if (model != SIZE_MAX) {
 		std::vector<uint32_t> todo = de::ObjectsFile::children(f.object_links(objs[model]));
 		while (!todo.empty()) {
@@ -1991,7 +2381,9 @@ void FighterRenderer::load(const de::World &world, const de::ObjectsFile &f, con
 			todo.pop_back();
 			if (objs[i].class_path == "Image\\Standard" && (objs[i].name.rfind("RGBScaled", 0) == 0 || objs[i].name.rfind("RGBStatic", 0) == 0)) {
 				try {
-					(objs[i].name.rfind("RGBScaled", 0) == 0 ? scaled_ : static_).push_back(de::read_image(f, objs[i]));
+					const bool scaled = objs[i].name.starts_with("RGBScaled");
+					(scaled ? scaled_ : static_).push_back(de::read_image(f, objs[i]));
+					paint_ref_key(scaled ? scaled_key_ : static_key_, {&f, i});
 				} catch (const std::exception &) {
 				}
 			}
@@ -2004,24 +2396,37 @@ void FighterRenderer::load(const de::World &world, const de::ObjectsFile &f, con
 	build();
 }
 
-void FighterRenderer::draw_glow(const float *vp, const float *eye) {
+bool FighterRenderer::has_specular() const {
+	if (!g_specular || batches_.empty()) return false;
+	auto eligible = [](const auto &list) {
+		for (auto &b : list)
+			if (b.count > 0 && b.glow <= 0 && b.specular > 0) return true;
+		return false;
+	};
+	if (eligible(batches_)) return true;
+	for (auto &a : attachments_) if (eligible(a.batches)) return true;
+	for (auto &g : glow_meshes_) if (eligible(g.batches)) return true;
+	return false;
+}
+
+void FighterRenderer::draw_glow(const float *vp, const float *eye, bool specular_only) {
 	if (batches_.empty()) return;
 	use_mesh_program(prog_, vp, eye);
 	glUniformMatrix4fv(glGetUniformLocation(prog_, "model"), 1, GL_FALSE, kIdentity);
-	draw_glow_batches(prog_, batches_, &last_at_, light_owner_);
-	for (auto &at : attachments_) draw_glow_batches(prog_, at.batches, &last_at_, light_owner_);
-	for (auto &g : glow_meshes_) draw_glow_batches(prog_, g.batches, &last_at_, light_owner_);
+	draw_glow_batches(prog_, batches_, &last_at_, light_owner_, specular_only);
+	for (auto &at : attachments_) draw_glow_batches(prog_, at.batches, &last_at_, light_owner_, specular_only);
+	for (auto &g : glow_meshes_) draw_glow_batches(prog_, g.batches, &last_at_, light_owner_, specular_only);
 }
 
 // Painted once: an image is filtered only on its first decode (AssureUpdatedImage while +0x9c is 1).
-void FighterRenderer::set_paint(const Paint &p) {
+void FighterRenderer::set_paint(const Paint &p, ActorMeshRenderer *actor_meshes) {
 	if (painted_) return;
 	paint_ = p;
 	painted_ = true;
-	build();
+	build(actor_meshes);
 }
 
-void FighterRenderer::build() {
+void FighterRenderer::build(ActorMeshRenderer *actor_meshes) {
 	for (auto &b : batches_) {
 		glDeleteBuffers(1, &b.vbo);
 		glDeleteVertexArrays(1, &b.vao);
@@ -2031,7 +2436,8 @@ void FighterRenderer::build() {
 		glDeleteTextures(1, &t);
 	}
 	painted_textures_.clear();
-	auto tex = [this](const de::ObjectRef &r) -> GLuint {
+	std::vector<GLuint> authored_masks;
+	auto tex = [this,&authored_masks,actor_meshes](const de::ObjectRef &r) -> GLuint {
 		if (!r) return 0;
 		const std::string &name = r.info().name;
 		if (name.rfind("RGBMain", 0) != 0 && name.rfind("ReflectionMask", 0) != 0) return texture_of(textures_, r);
@@ -2042,20 +2448,53 @@ void FighterRenderer::build() {
 			auto img = de::read_image(*r.file, r.info());
 			if (!img.channels.empty()) {
 				auto px = paint_image(img, paint_, name == "ReflectionMask", scaled_, static_).rgba();
+				// The body may later encode its coat mask in alpha. Debris needs the original alpha.
+				if (actor_meshes) actor_meshes->remember_paint(
+				    paint_texture_key(r, paint_, scaled_key_, static_key_), img, px);
+				bool mask = false;
+#ifdef OPENBG_RELIT
+				// An opaque RGBMain albedo has spare alpha. Keep the texture
+				// coordinates, derivatives and mip levels identical to the paint.
+				if (relit::authored_coat() && name.starts_with("RGBMain") &&
+				    !img.channels.contains(3) && img.channels.contains(0) &&
+				    img.channels.contains(1) && img.channels.contains(2)) {
+					auto &r = img.channels.at(0);
+					auto &g = img.channels.at(1);
+					auto &b = img.channels.at(2);
+					size_t count = px.size()/4;
+					if (r.size()==count && g.size()==count && b.size()==count) {
+						for (size_t i=0;i<count;++i) {
+							int weight=std::min(255,int(r[i])+g[i]+b[i]);
+							px[4*i+3]=uint8_t(1+(weight*254+127)/255);
+						}
+						mask = true;
+					}
+				}
+#endif
 				t = glu::texture_rgba(img.width, img.height, px.data());
-				detail_texture(t, img);
+				if (mask && t) authored_masks.push_back(t);
+				detail_texture(t, img, true);
 			}
 		} catch (const std::exception &) {
 		}
 		return painted_textures_[k] = t;
 	};
+	auto mark_masks = [&authored_masks](std::vector<MeshBatch> &batches) {
+		if (authored_masks.empty()) return;
+		for (auto &batch : batches)
+			for (int stage=0;stage<batch.stages;++stage)
+				if (std::find(authored_masks.begin(),authored_masks.end(),batch.tex[stage])!=authored_masks.end())
+					batch.paint_stages |= 1u << stage;
+	};
 	batches_ = build_batches(mesh_, materials_, de::Transform{}, tex, nullptr, nullptr, true);
+	mark_masks(batches_);
 	for (auto &at : attachments_) {
 		for (auto &b : at.batches) {
 			glDeleteBuffers(1, &b.vbo);
 			glDeleteVertexArrays(1, &b.vao);
 		}
 		at.batches = build_batches(at.mesh, at.materials, de::Transform{}, tex, nullptr, nullptr, true);
+		mark_masks(at.batches);
 	}
 	for (auto &g : glow_meshes_) {
 		for (auto &b : g.batches) {
@@ -2063,6 +2502,7 @@ void FighterRenderer::build() {
 			glDeleteVertexArrays(1, &b.vao);
 		}
 		g.batches = build_batches(g.mesh, g.materials, de::Transform{}, tex, nullptr, nullptr, true);
+		mark_masks(g.batches);
 	}
 }
 
@@ -2194,6 +2634,26 @@ void FighterRenderer::draw_flat() const {
 	for (const Attachment &at : attachments_) draw(at.batches);
 	glBindVertexArray(0);
 }
+
+#ifdef OPENBG_RELIT
+void FighterRenderer::reflection_geometry(std::vector<ReflectionTriangle> &out) const {
+	std::array<float,3> colour{.21f,.23f,.26f};
+	if (painted_) for (int i=0;i<3;++i) colour[size_t(i)]=.09f+.55f*paint_[0][size_t(i)]*paint_[0][size_t(i)];
+	auto copy=[&](const std::vector<MeshBatch> &batches) {
+		for (const auto &batch : batches) {
+			if (batch.overlay || batch.late || batch.top || batch.mode[0]!=0) continue;
+			const auto &v=batch.vertices;
+			for (size_t i=0;i+2<v.size();i+=3) {
+				const auto &a=v[i], &b=v[i+1], &c=v[i+2];
+				out.push_back({{a.pos[0],a.pos[1],a.pos[2]}, {b.pos[0],b.pos[1],b.pos[2]},
+				    {c.pos[0],c.pos[1],c.pos[2]}, colour});
+			}
+		}
+	};
+	copy(batches_);
+	for (const auto &a : attachments_) copy(a.batches);
+}
+#endif
 
 void FighterRenderer::draw_pose(const float *vp, const float *eye, const de::Transform &world, const std::vector<de::Transform> *posep) {
 	std::vector<std::array<float, 3>> pos =

@@ -7,7 +7,9 @@
 #include <vector>
 
 #include "game/bone_channels.h"
+#include "game/hit_effect_packet.h"
 #include "game/native_math.h"
+#include "game/loading_links.h"
 
 namespace {
 
@@ -109,6 +111,52 @@ int main() {
 		check(ch(chest) == 4 && ch(wing_base) == -1, "bones: a name with no channel gets none");
 		thigh->parent = nullptr;
 		check(ch(debris_thigh) == 2, "bones: with no owner left, a copy keeps the channel");
+	}
+	{
+		game::LoadingLinks left, right;
+		const uint32_t start=UINT32_MAX-62;
+		std::string robot("actor\0slot",10), stats=robot+"Stats";
+		check(!left.defer(robot,start), "network: an ordinary absent manager can still be removed");
+		left.begin(start);
+		right.begin(start);
+		left.defer(robot,start);
+		left.defer(robot,start);
+		left.defer(stats,start+1);
+		right.defer(robot,start+2);
+		unsigned n=0;
+		left.resolve(start+3,[&](const auto &) { ++n; return false; });
+		check(n==2, "network: unresolved binary ID requests are coalesced per recipient");
+		left.resolve(start+650,[&](const auto &id) { return id==robot; });
+		left.resolve(start+660,[&](const auto &id) { return id==stats; });
+		check(!left.pending(start+665) && right.pending(start+665), "network: fighter and stats resolve independently across time wrap");
+		left.defer("arena",start+700);
+		left.reset();
+		check(!left.pending(start+710) && !left.defer("arena",start+710), "network: reload discards stale requests");
+		check(!right.pending(start+3000) && !right.defer(robot,start+3001), "network: timeout discards the old request without a delayed delete");
+	}
+	{
+		using namespace game::hit_effect_packet;
+		const Point reference{100, 20, -60};
+		Effect hit{12.5568f, 1.f, 1, 2, 32, {104, 22, -61}, {-20, 0, 20}, {12.5f, -19.9f, .2f}, 0x14};
+		const std::vector<uint8_t> expected{1, 64, 1, 2, 32, 147, 32, 122, 0, 127, 255, 207, 0, 128, 20, 0, 0, 128, 63};
+		check(encode(hit, reference) == expected, "hit effect: stock compact v1 byte layout and damage scale");
+		const auto decoded = decode(expected, reference);
+		check(decoded && decoded->damage <= hit.damage && hit.damage - decoded->damage < 50.f / 255,
+		      "hit effect: damage quantization stays within one stock step");
+		hit.damage = -1;
+		const auto minimum = encode(hit, reference);
+		hit.damage = 25;
+		const auto halfway = encode(hit, reference);
+		hit.damage = 51;
+		const auto maximum = encode(hit, reference);
+		check(minimum && (*minimum)[1] == 0 && halfway && (*halfway)[1] == 127 && maximum && (*maximum)[1] == 255,
+		      "hit effect: damage clamps to the endpoints and truncates the midpoint");
+		auto earlier = expected;
+		earlier[1] = 129;
+		const auto legacy = decode(earlier, reference);
+		check(legacy && legacy->damage == float(129 * 50.0 / 255) && legacy->type == 32,
+		      "hit effect: existing v1 payload still decodes with the same damage and attack type");
+		check(!decode({}, reference), "hit effect: no state change for an old empty payload");
 	}
 	printf(failures ? "%d failure(s)\n" : "all passed\n", failures);
 	return failures ? 1 : 0;

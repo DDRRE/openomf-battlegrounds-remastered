@@ -17,6 +17,14 @@
 // stand-in pilot. Headless mode prints what the brains do, the session's on-screen messages
 // and which natives are still missing. Drag to orbit the camera, scroll to zoom, Esc to quit.
 #include <SDL.h>
+#include "frame_pacing.h"
+#include "window_mode.h"
+#include "gamepad.h"
+#include "pad_driver.h"
+#include "play_controls.h"
+#include "desktop_capture.h"
+#include "pad_capture.h"
+#include "pad_stick_moves.h"
 #include <chrono>
 #include <cstdlib>
 
@@ -39,12 +47,18 @@
 #include "game/runtime.h"
 #include "game/session.h"
 #include "audio.h"
+#ifdef OPENBG_AUDIO_EXTENSIONS
+#include "audio_ab_binding.h"
+#endif
 #include "overlay.h"
 #include "particles_gl.h"
 #include "render.h"
 #include "glow.h"
 #include "game_view.h"
+#include "relit.h"
 #include "gl_window.h"
+#include "game_cursor.h"
+#include "window_icon.h"
 #include "de/lighting.h"
 
 namespace {
@@ -207,6 +221,17 @@ int main(int argc, char **argv) {
 	try {
 		fprintf(stderr, "Loading game data from %s (this takes a while)...\n", data.c_str());
 		game::World world(data);
+		if (!shot) {
+			world.shadow_type = 3;
+			world.texture_detail = 0;
+		}
+		if (!shot && !headless) {
+			const auto started = std::chrono::steady_clock::now();
+			world.system_clock = [started] {
+				return uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+				    std::chrono::steady_clock::now() - started).count());
+			};
+		}
 		if (const char *seed = getenv("OPENBG_SEED")) game::crt_srand(uint32_t(strtoul(seed, nullptr, 0)));
 		// No front end: a match's rules display (which drives its loading) is up and authorised at once.
 		world.show_rules = [&world](game::GameObject *rules) {
@@ -288,16 +313,17 @@ int main(int argc, char **argv) {
 				// A robot's description may live in another file (Force's is in ForceModel1).
 				de::ObjectRef fd = find(picks[i].first, "Description\\Creature\\Fighter", picks[i].first);
 				if (!fd) fd = world.data().find("Description\\Creature\\Fighter", picks[i].first);
-				// --model: the paint job Choose Creature's Model list would set (SetCreatureModelDescriptionGUID).
-				// --model: the paint job Choose Creature's Model list would set (SetCreatureModelDescriptionGUID,
-				// on the slot's picker behaviour).
+				pick(i, "SessionSlotSelectCreature", fd);
+				// Choose Creature passes the actual FighterModel GUID to the slot picker.
 				if (i == 0 && !model_name.empty() && fd) {
 					bool found = false;
 					for (auto &m : game::fighter_models(world.data(), fd)) {
 						if (m.info().name != model_name || found) continue;
+						auto models = game::passive_references(world.data(), m);
+						if (models.empty() || models[0].info().class_path != "FighterModel") continue;
 						std::function<bool(game::GameObject *)> set = [&](game::GameObject *o) {
 							uint32_t g = world.make_instance("CObject::CGUID", 1);
-							memcpy(world.memory().ptr(g, 16), m.info().guid.bytes, 16);
+							memcpy(world.memory().ptr(g, 16), models[0].info().guid.bytes, 16);
 							std::vector<uint8_t> args(4);
 							memcpy(args.data(), &g, 4);
 							if (o->brain && o->brain->call(world, "SetCreatureModelDescriptionGUID(class CGUID)", args)) return true;
@@ -310,7 +336,6 @@ int main(int argc, char **argv) {
 					}
 					if (!found) fprintf(stderr, "%s has no paint job %s; using its default\n", picks[i].first.c_str(), model_name.c_str());
 				}
-				pick(i, "SessionSlotSelectCreature", fd);
 				pick(i, "SessionSlotSelectPilot", find_pilot("Description\\Pilot", picks[i].second));
 				game::add_client(world, i == 0, picks[i].second);
 			}
@@ -739,7 +764,7 @@ int main(int argc, char **argv) {
 					}
 				}
 				if (offline) {
-					offline->play_requests(world, ear_of_player());
+					offline->play_requests(world, ear_of_player(), player ? player->actor->handle : 0);
 					offline->update_music(world);
 					audio_carry += 44100.0 * world.frame_ms() / 1000.0;
 					int n = int(audio_carry);
@@ -809,6 +834,7 @@ int main(int argc, char **argv) {
 			return 0;
 		}
 
+		pad::select_driver();
 		SDL_Init(SDL_INIT_VIDEO);
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
@@ -817,19 +843,34 @@ int main(int argc, char **argv) {
 		SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
 		SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
 		SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 4);
-		const int W = 1280, H = 720;
+		int W = 1280, H = 720;
+		if (const char *size = getenv("OPENBG_RELIT_SIZE")) {
+			int w = 0, h = 0;
+			if (sscanf(size, "%dx%d", &w, &h) == 2 && w >= 320 && w <= 7680 && h >= 200 && h <= 4320)
+				W = w, H = h;
+		}
 		std::string title = "One Must Fall: Battlegrounds — " + name + (fighters.size() > 1 ? " vs " + opponent : "") + " in " + arena;
 		SDL_GLContext ctx = nullptr;
 		SDL_Window *win = glu::create_gl_window(title.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, W, H,
 		                                        SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI | (shot ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN), &ctx);
 		if (!glu::load_gl()) throw std::runtime_error("OpenGL 4.1 is required; update your graphics driver");
-		SDL_GL_SetSwapInterval(1);
+		relit::debug_messages();
+		if (SDL_GL_SetSwapInterval(1) < 0 && !shot)
+			fprintf(stderr, "VSync unavailable: %s\n", SDL_GetError());
+		game_icon::WindowIcon window_icon;
+		if (!shot) window_icon.set(win, world.data().dir());
+		auto cursor = shot ? app::GameCursor{} : app::activate_game_cursor(world.data().dir());
 		if (shot) {
 			glu::offscreen(W, H);
 		}
 
+		view.glance.start();
+		pad::StickMoves stick_moves;
 		view.free_camera = free_camera;
 		view.init_gl();
+		// Only offline screenshot jobs can request a read-only equivalence trace.
+		FILE *trace = nullptr;
+		if (shot && getenv("OPENBG_RELIT_TRACE")) trace = fopen(getenv("OPENBG_RELIT_TRACE"), "wb");
 		view.load_arena(arena);
 		audio::Mixer mixer;
 		if (!shot && !mixer.open()) fprintf(stderr, "no audio device: %s\n", SDL_GetError());
@@ -840,6 +881,16 @@ int main(int argc, char **argv) {
 		}
 		float &yaw = view.yaw, &pitch = view.pitch, &distance = view.distance;
 		bool &dragging = view.dragging;
+		pad::Capture capture_pad(shot!=nullptr);
+		pad::Capture capture_two(shot!=nullptr,"OPENBG_PAD2_CAPTURE");
+		play::Capture desktop_capture(shot!=nullptr);
+		bool scripted_input=capture_pad.enabled() || capture_two.enabled() || desktop_capture.enabled();
+		pad::Gamepad controller(!shot || scripted_input,shot ? &pad::Capture::only_virtual : nullptr);
+		play::Controls desk(!shot || scripted_input);
+#ifdef OPENBG_AUDIO_EXTENSIONS
+		audio::ABBinding audio_ab;
+		if (!shot) audio_ab.load_profile(de::user_data_dir()/"registry.txt");
+#endif
 		bool running = true;
 		int fr = 0;
 		double accum = 0;
@@ -848,9 +899,26 @@ int main(int argc, char **argv) {
 		Uint64 last = SDL_GetPerformanceCounter();
 		while (running) {
 			SDL_Event e;
+			capture_pad.step(fr);
+			capture_two.step(fr);
+			desktop_capture.step(fr);
 			while (SDL_PollEvent(&e)) {
+				if (!shot && (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) && app::fullscreen_shortcut(e.key)) {
+					if (e.type == SDL_KEYDOWN && !e.key.repeat && !app::set_borderless(win, !app::borderless(win)))
+						fprintf(stderr, "Display mode change failed: %s\n", SDL_GetError());
+					continue;
+				}
+				if (relit::key(e) || view.glance.key(e)) continue;
+#ifdef OPENBG_AUDIO_EXTENSIONS
+				if ((e.type==SDL_KEYDOWN || e.type==SDL_KEYUP) && audio_ab.matches(e.key)) {
+					if (e.type==SDL_KEYDOWN && !e.key.repeat) mixer.toggle_effect();
+					continue;
+				}
+#endif
+				controller.event(e);
+				if (desk.route(e,controller,true,false,false,[]{ return false; })) continue;
 				if (e.type == SDL_QUIT || (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE)) running = false;
-				if (e.type == SDL_MOUSEBUTTONDOWN) dragging = true;
+				if (e.type == SDL_MOUSEBUTTONDOWN && (!desk.modern() || e.button.button==SDL_BUTTON_MIDDLE)) dragging = true;
 				if (e.type == SDL_MOUSEBUTTONUP) dragging = false;
 				if (e.type == SDL_MOUSEMOTION && dragging) {
 					yaw += e.motion.xrel * 0.01f;
@@ -858,8 +926,11 @@ int main(int argc, char **argv) {
 				}
 				if (e.type == SDL_MOUSEWHEEL) distance *= e.wheel.y > 0 ? 0.9f : 1.1f;
 			}
+			desk.after_events(controller);
+			if (controller.waiting()) dragging=false;
 			// Keyboard -> controller.
-			if (!shot) {
+			world.input={};
+			if (!shot && !desk.modern() && !desk.controls_locked()) {
 				const Uint8 *k = SDL_GetKeyboardState(nullptr);
 				world.input.up = k[SDL_SCANCODE_UP];
 				world.input.down = k[SDL_SCANCODE_DOWN];
@@ -873,18 +944,16 @@ int main(int argc, char **argv) {
 				world.input.evade = k[SDL_SCANCODE_LSHIFT];
 				world.input.duck = k[SDL_SCANCODE_C];
 			}
-			// DE_CWindow::Run: a frame once at least 20 ms of real time have passed, passing the scene
-			// all of it (World::tick; the fighters update every 16 ms of scene time within). A
-			// screenshot run passes exactly 20 ms a frame so it is repeatable.
+			// Buffer swaps pace the visible window. Fighter updates retain their own scene ticks.
+			// A screenshot run passes exactly 20 ms a frame so it is repeatable.
 			Uint64 now = SDL_GetPerformanceCounter();
 			accum += double(now - last) * 1000.0 / double(SDL_GetPerformanceFrequency());
 			last = now;
 			uint32_t frame_ms = 0;
 			if (shot) {
 				frame_ms = game::World::kFrameMs;
-			} else if (accum >= game::World::kFrameMs) {
-				frame_ms = uint32_t(std::min(accum, 2000.0));  // a stall: at most 2 s at once
-				accum = accum > 2000 ? 0 : accum - frame_ms;  // the leftover fraction carries over
+			} else {
+				frame_ms = app::take_frame_ms(accum, 1, 2000);  // a stall: at most 2 s at once
 			}
 			if (frame_ms == 0) {
 				SDL_Delay(1);
@@ -894,17 +963,29 @@ int main(int argc, char **argv) {
 				if (fr == spawn_frame) {
 					spawn_all(floor0);
 				}
-				if (shot) {
-					apply_holds(fr);
+				desk.tick(frame_ms,true);
+				if (shot) apply_holds(fr);
+				if (!shot || scripted_input) {
+					if (desk.modern() || desk.controls_locked()) desk.apply(world.input);
+					auto input = controller.sample();
+					// This player has no pause screen. Require Back + Start to leave.
+					if (input.exit_fight) break;
+					const auto desktop = world.input;
+					controller.merge(input, world.input);
+					stick_moves.apply(!watch && !controller.waiting() && view.glance.mode==pad::Glance::Mode::Evade,
+					                  fighters,input,controller,frame_ms,desktop,world.input);
+					view.glance.sample(!watch && !free_camera && !controller.waiting() ? pad::look(input, &controller.bindings) : pad::Look{},frame_ms,controller.owner_epoch());
+					desk.end_frame();
 				}
-				pilot_tick();
+				if (!controller.waiting()) pilot_tick();
+				world.buffer_local_input(!watch && !controller.waiting(),frame_ms,controller.owner_epoch());
 				const auto tick_start = std::chrono::steady_clock::now();
-				world.tick(frame_ms);
+				if (!controller.waiting()) world.tick(frame_ms);
 				frame_cpu_ms[0] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tick_start).count();
 				print_texts(fr);
 				++fr;
 			}
-			mixer.play_requests(world, ear_of_player());
+			mixer.play_requests(world, ear_of_player(), player ? player->actor->handle : 0);
 			mixer.update_music(world);
 			// Scene render-tick hooks (camera mover, text fades, HUD) with the time since the last drawn frame.
 			if (!shot) {
@@ -927,7 +1008,19 @@ int main(int argc, char **argv) {
 			int dw = W, dh = H;
 			if (!shot) SDL_GL_GetDrawableSize(win, &dw, &dh);
 			const auto draw_start = std::chrono::steady_clock::now();
+			const uint32_t before_draw = trace ? game::crt_rand_state() : 0;
 			view.draw(dw, dh, fr, shot != nullptr);
+			if (!watch && !free_camera && !desk.diagnostic() && !controller.waiting()) view.glance.draw(view.overlay,dw,dh);
+			desk.draw(view.overlay,controller,world.input,dw,dh,false);
+			if (trace) {
+				fprintf(trace, "%d\t%08x\t%08x", fr, before_draw, game::crt_rand_state());
+				for (auto *fi : fighters) {
+					auto *a = fi->actor;
+					fprintf(trace, "\t%u:%s:%a:%a,%a,%a:%a:%d", a->handle, state_of(*fi).c_str(), double(a->anim_time),
+					        double(a->local.t[0]), double(a->local.t[1]), double(a->local.t[2]), double(health_of(*fi)), int(a->on_floor));
+				}
+				fputc('\n', trace);
+			}
 			if (memory_every) {
 				glFinish();
 				frame_cpu_ms[1] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - draw_start).count();
@@ -953,6 +1046,7 @@ int main(int argc, char **argv) {
 					std::vector<uint8_t> px(size_t(W) * H * 4);
 					glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
 					glu::write_png(out.c_str(), W, H, px);
+					relit::capture_surface(out.c_str(),W,H);
 					printf("frame %d: wrote %s\n", fr, out.c_str());
 					for (auto *fi : fighters) {
 						printf("    %-8s %s t=%.2f%s\n", fi->label().c_str(), state_of(*fi).c_str(), fi->actor->anim_time,
@@ -967,7 +1061,13 @@ int main(int argc, char **argv) {
 			SDL_GL_SwapWindow(win);
 		}
 		print_report(world);
+		if (trace) fclose(trace);
+		relit::shutdown();
 		SDL_GL_DeleteContext(ctx);
+		capture_two.detach();
+		capture_pad.detach();
+		controller.stop();
+		cursor.reset();
 		SDL_DestroyWindow(win);
 		SDL_Quit();
 	} catch (const std::exception &e) {

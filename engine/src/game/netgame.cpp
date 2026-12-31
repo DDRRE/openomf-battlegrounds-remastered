@@ -215,8 +215,12 @@ bool NetGame::host(SessionState &s, const NetOptions &o, std::string *error) {
 	for (int retry = 0;; ++retry) {
 		const int port = int(o.port) + retry;
 		bool in_use = false;
-		host_ = net::EnetHost::listen(uint16_t(port), 16, nullptr, &in_use);
+		host_ = net::EnetHost::listen(uint16_t(port), 16, nullptr, &in_use, o.bind_ip);
 		if (host_) break;
+		if (!o.bind_ip.empty()) {
+			if (error) *error = "Cannot bind " + o.bind_ip + ":" + std::to_string(port);
+			return false;
+		}
 		if (!in_use) {
 			if (error) *error = "Unnable to create a socket.  This process cannot be a WinSock server.";
 			printf("net: cannot host on port %d\n", port);
@@ -273,6 +277,7 @@ bool NetGame::host(SessionState &s, const NetOptions &o, std::string *error) {
 		i.instance = instance_;
 		return encode_server_info(i);
 	};
+	accepting_ = true;
 	state_ = State::Hosting;
 	printf("net: hosting on port %u, data %s, identity %s\n", host_->port(), hash_text(hash_).c_str(), net::fingerprint(host_->identity()).c_str());
 	// DE_CGameSpyFactory::Init: unless Network\LAN Only, the session is listed (on GameSpy's master then, our lobby now).
@@ -379,6 +384,7 @@ void NetGame::lobby(net::EnetPeer &p, const net::Packet &packet) {
 		else if (protocol != kNetProtocol) reason = "The server speaks network protocol " + std::to_string(kNetProtocol) + ", this game " + std::to_string(protocol) + ".";
 		else if (version != net_engine_version()) reason = "The server runs version " + std::string(net_engine_version()) + ", this game " + version + ".";
 		else if (hash != hash_) reason = "The server's game data differs from yours (" + hash_text(hash_) + " against " + hash_text(hash) + ").";
+		else if (!accepting_) reason = "Server is shutting down.";
 		else if (!hosted_ || !hosted_->master_description) reason = "Server Unknown";
 		// A known client joining again (FINDINGS 452): same machine and name, old connection still kept.
 		net::EnetPeer *previous = nullptr;

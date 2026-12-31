@@ -55,6 +55,7 @@ struct FloatValue {
 struct Image;
 
 struct ColorValue {
+	ObjectRef object;
 	std::array<float, 4> rgba{1, 1, 1, 1};
 	// ModulatedRGBA: colour and alpha modulator.
 	std::shared_ptr<ColorValue> color;

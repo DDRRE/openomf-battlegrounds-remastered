@@ -21,7 +21,13 @@
 //
 // MOUSE="x,y@frame;down@frame;up@frame;key@frame;esc@frame;char c@frame;wheel n@frame;..." scripts the mouse (and Enter, Esc, a character key, the wheel) in screenshot runs (x, y fractions
 // of the window, y down); SHOTS="40,80" also writes <out>-<frame>.png.
+#ifndef OPENBG_HOST_ONLY
 #include <SDL.h>
+#include "window_mode.h"
+#else
+#include <csignal>
+#include <limits>
+#endif
 #include <cstdlib>
 
 #include <algorithm>
@@ -51,17 +57,39 @@
 #include "game/netgame.h"
 #include "game/ui.h"
 #include "audio.h"
+#include "frame_pacing.h"
 #include "game_view.h"
+#ifndef OPENBG_HOST_ONLY
+#include "gamepad.h"
+#include "pad_driver.h"
+#include "pad_capture.h"
+#include "play_controls.h"
+#include "couch_ipc.h"
+#include "desktop_capture.h"
+#include "pad_menu.h"
+#include "pad_stick_moves.h"
+#ifdef OPENBG_AUDIO_EXTENSIONS
+#include "audio_panel.h"
+#endif
+#include "practice_control.h"
+#include "relit.h"
 #include "gl_util.h"
 #include "gl_window.h"
+#include "game_cursor.h"
+#include "window_icon.h"
 #include "overlay.h"
+#include "replay_review.h"
 #include "particles_gl.h"
 #include "render.h"
 #include "scene_lights.h"
+#endif
 #include "vm/disasm.h"
 
-namespace {
+#ifdef OPENBG_HOST_ONLY
+#include "host_control.h"
+#endif
 
+namespace {
 #ifdef _WIN32
 constexpr char kAddonSeparator = ';';
 #else
@@ -145,7 +173,7 @@ void print_state(game::World &world, int fr) {
 
 }  // namespace
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(OPENBG_HOST_ONLY)
 // On laptops with an integrated and a discrete GPU (NVIDIA Optimus, AMD switchable graphics), the
 // drivers run an executable exporting these on the discrete GPU; otherwise Windows usually picks
 // the integrated one.
@@ -160,6 +188,20 @@ int main(int argc, char **argv) {
 #ifndef _WIN32
 	setvbuf(stdout, nullptr, _IOLBF, 0);  // Windows: unbuffered (init_platform)
 #endif
+#ifdef OPENBG_HOST_ONLY
+	hosting::Control runtime;
+	if (auto code = runtime.parse(argc, argv)) return *code;
+	auto &opts = runtime.options;
+	auto &data = opts.data, &launch = opts.match, &join = opts.join;
+	auto &choose = opts.choose;
+	auto &extra_addons = opts.addons;
+	constexpr bool headless = true, no_mods = true;
+	const bool host = opts.host, dedicated = opts.dedicated;
+	int frames = opts.frames, port = opts.port, start_match = -1;
+	const char *shot = nullptr;
+	std::string lobby, mods_file, replay_path;
+	std::vector<std::string> highlight;
+#else
 	// OPENBG_TEST_CRASH=segv|throw|abort: crash on purpose, to check the crash report (init_platform).
 	if (const char *c = getenv("OPENBG_TEST_CRASH")) {
 		if (!strcmp(c, "segv")) *static_cast<volatile int *>(nullptr) = 1;
@@ -196,10 +238,14 @@ int main(int argc, char **argv) {
 	int shot_w = 1024, shot_h = 768;  // --size WxH: a screenshot run's frame
 	bool no_mods = false;
 	std::string mods_file;
+	std::string local_seat;
+	std::string chosen_paint;  // --model: select a paint by name with --choose
 	std::vector<std::filesystem::path> extra_addons;  // --addon
 	for (int i = 2; i < argc; ++i) {
 		if (!strcmp(argv[i], "--screenshot") && i + 1 < argc) shot = argv[++i];
 		else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "--model") && i + 1 < argc) chosen_paint = argv[++i];
+		else if (!strcmp(argv[i], "--local-seat") && i + 1 < argc) local_seat=argv[++i];
 		else if (!strcmp(argv[i], "--size") && i + 1 < argc) sscanf(argv[++i], "%dx%d", &shot_w, &shot_h);
 		else if (!strcmp(argv[i], "--launch") && i + 1 < argc) launch = argv[++i];
 		else if (!strcmp(argv[i], "--start-match") && i + 1 < argc) start_match = atoi(argv[++i]);
@@ -227,13 +273,18 @@ int main(int argc, char **argv) {
 			if (i + 1 < argc && argv[i + 1][0] != '-') frames = atoi(argv[++i]);
 		}
 	}
+#endif
 	{
 		std::vector<std::filesystem::path> addons;
 		if (!no_mods && (!mods_file.empty() || (!shot && !headless))) {
 			auto mods = de::read_mods(mods_file.empty() ? de::default_mods_file() : std::filesystem::path(mods_file));
 			addons = de::mods_to_load(mods, [](const std::string &m) { fprintf(stderr, "mods: %s\n", m.c_str()); });
 		}
+#ifdef OPENBG_HOST_ONLY
+		std::vector<std::filesystem::path> explicit_addons;
+#else
 		auto explicit_addons = de::addon_paths();
+#endif
 		explicit_addons.insert(explicit_addons.end(), extra_addons.begin(), extra_addons.end());
 		for (const auto &e : explicit_addons) {
 			std::erase_if(addons, [&](const std::filesystem::path &a) { return a.filename() == e.filename(); });
@@ -302,6 +353,11 @@ int main(int argc, char **argv) {
 	};
 	try {
 		fprintf(stderr, "Loading game data from %s (this takes a while)...\n", data.c_str());
+		#ifndef OPENBG_HOST_ONLY
+		if (!local_seat.empty() && (shot || headless || join.empty() || !no_mods))
+			throw std::runtime_error("a local seat requires a live unmodified client and a host");
+		couch::Client seat(local_seat);
+#endif
 		game::World world(data);
 		// DE_GLOBAL::SystemInit: srand(time(NULL)), and SystemTime is the wall clock. Screenshot and
 		// headless runs keep the CRT's start value (1) and 20 ms a frame so they repeat; OPENBG_SEED
@@ -333,7 +389,22 @@ int main(int argc, char **argv) {
 				p = q + 1;
 			}
 		}
+#ifdef OPENBG_HOST_ONLY
+		if (auto code = runtime.configure(world)) return *code;
+		app.cast_presets = choose;
+#else
+		if (seat) {
+			world.registry["Network\\LAN Only"]="1";
+			world.registry["Preferences\\Renderer\\Full Screen"]="0";
+		}
+#endif
 		app.apply_settings();
+#if defined(OPENBG_RELIT) && !defined(OPENBG_HOST_ONLY)
+		app.apply_ultra_video = relit::apply_video_options;
+		const char *pipeline = std::getenv("OPENBG_RELIT");
+		if (!pipeline || !*pipeline) app.load_ultra_video(relit::video_options(true));
+		else app.ultra_video = relit::video_options(false);
+#endif
 		// OPENBG_ALL_AI=1: every fighter, the user's too, is its pilot's AI's (as openbg-net's), for whole network matches.
 		world.all_ai = getenv("OPENBG_ALL_AI") != nullptr;
 		auto saved_registry = world.registry, traced_registry = world.registry;
@@ -368,6 +439,11 @@ int main(int argc, char **argv) {
 				if (!seed.empty()) app.set_registry_string("Network\\Host Key", seed);
 			}
 			game::NetOptions o = game::net_options(world.registry);
+#ifdef OPENBG_HOST_ONLY
+			o.bind_ip = opts.bind;
+			o.lan_only = true;
+			o.lobby.clear();
+#endif
 			if (port > 0 && port < 65536) o.port = uint16_t(port);
 			if (!lobby.empty()) o.lobby = lobby, o.lan_only = false;
 			return o;
@@ -404,10 +480,12 @@ int main(int argc, char **argv) {
 		app.set_active(app.backdrop, false);
 		app.set_active(app.main_frame, false);
 		app::GameView view(world);
+#ifndef OPENBG_HOST_ONLY
 		struct RenderTarget {
 			GLuint fbo = 0, tex = 0, depth = 0;
 		};
 		std::map<uint32_t, RenderTarget> render_targets;  // by image handle
+#endif
 		view.wire_session();
 		// DE_COMF2Manager::ProcessEvent on the session chooser's Complete (FINDINGS 125): a session
 		// from the chosen master description's resource (its master modifier), a local
@@ -427,25 +505,52 @@ int main(int argc, char **argv) {
 			int max_clients = atoi(app.registry_string("Network\\Max Clients").c_str());
 			ss.max_player_clients = single_player ? 20 : max_clients > 0 ? max_clients : 16;
 			game::SessionState *sp = &ss;
-			auto begin = [&world, &app, sp, single_player] {
+			bool local_client = true;
+#ifdef OPENBG_HOST_ONLY
+			local_client = !dedicated || single_player;
+#endif
+			auto begin = [&world, &app, sp, single_player, local_client] {
 				for (auto &s : world.sessions) {
 					if (s.get() == sp) world.session = s;
 				}
 				if (world.session.get() != sp) return;
 				// DE_CClient::SetAsUserControlled (Core 0x701f4c70): online, a set Network\Player Name renames it.
 				const std::string player = single_player ? std::string() : app.registry_string("Network\\Player Name");
-				game::add_client(world, true, player.empty() ? "User" : player);
+				if (local_client) game::add_client(world, true, player.empty() ? "User" : player);
 				game::begin_session(world);
-				app.set_registry_bool("SinglePlayerPlayed", true);
+				if (local_client) app.set_registry_bool("SinglePlayerPlayed", true);
 			};
 			if (!single_player) {
 				std::string error;
 				if (netgame.state() != game::NetGame::State::Idle) netgame.close();
 				if (!netgame.host(ss, net_options(), &error)) {
+#ifdef OPENBG_HOST_ONLY
+					throw std::runtime_error(error);
+#else
 					app.notify("WinSock", error);
 					game::end_session(world, ss);
 					return nullptr;
+#endif
 				}
+#ifdef OPENBG_HOST_ONLY
+				if (dedicated) {
+					netgame.session()->dedicated = true;
+					netgame.session()->host_choice = [&](game::GameObject *ui) {
+						auto *s = game::session_of_ui(world, ui);
+						if (!s) return false;
+						auto &u = s->ui.at(ui);
+						if (u.description != "Choose Environment") return false;
+						for (const auto &id : u.pool) {
+							auto d = world.data().by_guid(id);
+							if (!d || opts.arena != d.info().name) continue;
+							printf("server chose arena %s\n", d.info().name.c_str());
+							game::complete_ui(world, ui, id);
+							return true;
+						}
+						throw std::runtime_error("The selected arena is unavailable for this match.");
+					};
+				}
+#endif
 			}
 			if (app.satisfy_master_requirements(ss, begin)) begin();
 			return sp;
@@ -474,10 +579,38 @@ int main(int argc, char **argv) {
 			};
 			if (!u.activate_hooks.empty()) sel->on_begin = [&world, ui](game::ui::AppManager &) { game::ui_manager_began(world, ui); };
 			printf("UI \"%s\": %zu descriptions\n", u.description.c_str(), sel->pool.size());
+#ifdef OPENBG_HOST_ONLY
+			if (u.description=="Choose Team") {
+				for (size_t i=0;i<sel->pool.size();++i)
+					printf("Team %zu: %s\n",i+1,sel->pool[i].info().name.c_str());
+				if (opts.team) {
+					const auto index=size_t(opts.team-1);
+					if (index>=sel->pool.size()) throw std::runtime_error("requested team is unavailable");
+					auto &d=sel->pool[index];
+					printf("UI \"%s\": chose team %d (%s)\n",u.description.c_str(),opts.team,d.info().name.c_str());
+					game::complete_ui(world,ui,d.info().guid);
+					return;
+				}
+			}
+#endif
 			for (auto &d : sel->pool) {
 				if (std::find(choose.begin(), choose.end(), d.info().name) != choose.end()) {
 					printf("UI \"%s\": chose %s\n", u.description.c_str(), d.info().name.c_str());
 					if (d.info().class_path == "Description\\Pilot") app.last_pilot = d;
+#ifndef OPENBG_HOST_ONLY
+					if (!chosen_paint.empty() && d.info().class_path == "Description\\Creature\\Fighter") {
+						// Follow the same resource choice as the interactive model picker.
+						for (const auto &paint : game::fighter_models(world.data(), d)) {
+							if (paint.info().name != chosen_paint) continue;
+							auto models = game::passive_references(world.data(), paint);
+							if (models.empty() || models[0].info().class_path != "FighterModel") continue;
+							printf("Selected model %s for %s\n", models[0].info().name.c_str(), d.info().name.c_str());
+							game::complete_ui(world, ui, d.info().guid, &models[0].info().guid);
+							return;
+						}
+						fprintf(stderr, "%s has no paint job %s, using its default\n", d.info().name.c_str(), chosen_paint.c_str());
+					}
+#endif
 					game::complete_ui(world, ui, d.info().guid);
 					return;
 				}
@@ -530,7 +663,7 @@ int main(int argc, char **argv) {
 				fprintf(stderr, "no match named %s\n", launch.c_str());
 				return 1;
 			}
-			app.launch_session(d, !host);
+			if (!app.launch_session(d, !host)) return 1;
 		} else if (!join.empty()) {
 			std::string error;
 			if (!netgame.join(join, net_options(), &error)) {
@@ -703,7 +836,11 @@ int main(int argc, char **argv) {
 				for (game::GameObject *r : world.scene_roots) find(r);
 			}
 			// OPENBG_DEBUG_REGISTRY=1 prints each registry value as it changes (testing unlocks).
+#ifdef OPENBG_HOST_ONLY
+			constexpr bool debug_registry = false;  // Never dump server settings or credentials.
+#else
 			static const bool debug_registry = getenv("OPENBG_DEBUG_REGISTRY") != nullptr;
+#endif
 			if (debug_registry && world.registry != traced_registry) {
 				for (auto &[k, v] : world.registry) {
 					auto it = traced_registry.find(k);
@@ -792,6 +929,27 @@ int main(int argc, char **argv) {
 				world.autopaused = app.autopaused();
 				{ PERF_ZONE("frame.world_tick"); world.tick(netgame.frame_ms(step)); }
 				netgame.update();
+#ifdef OPENBG_HOST_ONLY
+				if (getenv("OPENBG_HOST_TRACE") && fr % 10 == 0) {
+					fprintf(stderr,"[flow %d] %s",fr,app.current ? app.current->name.c_str() : "-");
+					for (auto &ss : world.sessions) {
+						fprintf(stderr," session=%s,%d,%d",ss->obj->name.c_str(),ss->begun,ss->net_status);
+						for (auto &c : ss->clients) fprintf(stderr," client=%d,%d,%d,%d",c->user,c->local,c->active,c->slot ? c->slot->index : -1);
+						for (auto &[o,n] : ss->nodes) {
+							if (n->slot && !n->slot->client) continue;
+							for (auto *b:world.brain_list(n->obj)) {
+								auto *m=b->exec ? b->exec->current_state() : nullptr;
+								if (m) fprintf(stderr," %s",m->cm->signature.c_str());
+							}
+						}
+					}
+					fprintf(stderr,"\n");
+				}
+				if (!runtime.step(netgame, world, fr + 1)) {
+					frames = fr + 1;
+					break;
+				}
+#endif
 				if (perf::enabled() && fr > 0 && fr % 600 == 0) {
 					static auto perf_t0 = std::chrono::steady_clock::now();
 					double perf_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - perf_t0).count();
@@ -807,7 +965,8 @@ int main(int argc, char **argv) {
 				}
 				test_switches(fr);
 				net_trace(fr);
-				offline->play_requests(world, view.player ? view.ear() : ear);
+				offline->play_requests(world, view.player ? view.ear() : ear,
+					view.player && netgame.state()==game::NetGame::State::Idle ? view.player->actor->handle : 0);
 				if (recording) {
 					offline->update_music(world);
 					audio_carry += 44100.0 * world.frame_ms() / 1000.0;
@@ -822,6 +981,9 @@ int main(int argc, char **argv) {
 				}
 				world.sound_requests.clear();
 			}
+#ifdef OPENBG_HOST_ONLY
+			runtime.stop(frames);
+#endif
 			if (game::NetSession *n = netgame.session()) {
 				auto &c = game::net_counters(world);
 				const double secs = std::max(1.0, frames * game::World::kFrameMs / 1000.0);
@@ -841,6 +1003,8 @@ int main(int argc, char **argv) {
 			return 0;
 		}
 
+#ifndef OPENBG_HOST_ONLY
+		if (!seat) pad::select_driver();
 		SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO);
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
@@ -857,22 +1021,39 @@ int main(int argc, char **argv) {
 			if (std::find(app.resolutions.begin(), app.resolutions.end(), r) == app.resolutions.end()) app.resolutions.push_back(r);
 		}
 		std::sort(app.resolutions.begin(), app.resolutions.end());
-		// Preferences\Renderer\Resolution X / Y (the Video panel's; the next start) and Full Screen.
-		const int W = shot ? std::max(320, shot_w) : std::max(320, app.render_started.res_x), H = shot ? std::max(240, shot_h) : std::max(240, app.render_started.res_y);
-		bool fullscreen = !shot && app.registry_bool("Preferences\\Renderer\\Full Screen");
+		// The stored resolution is the window size. Borderless takes the desktop's mode.
+		const int W=seat ? couch::width : std::max(320,shot ? shot_w : app.render_started.res_x);
+		const int H=seat ? couch::height : std::max(240,shot ? shot_h : app.render_started.res_y);
+		const bool fullscreen = !seat && !shot && app.render_started.borderless;
 		SDL_GLContext ctx = nullptr;
 		SDL_Window *win = glu::create_gl_window("One Must Fall: Battlegrounds", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, W, H,
 		                                        SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE |
-		                                            (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) | (shot ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN),
+		                                            (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) | ((shot || seat) ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN),
 		                                        &ctx);
 		if (!glu::load_gl()) throw std::runtime_error("OpenGL 4.1 is required; update your graphics driver");
+		relit::debug_messages();
 		// Which GPU drew the game: on a laptop with two, the integrated one is far slower.
 		fprintf(stderr, "OpenGL renderer: %s (%s), %s\n", (const char *)glGetString(GL_RENDERER), (const char *)glGetString(GL_VENDOR),
 		        (const char *)glGetString(GL_VERSION));
 		app.key_name = [](int sc) { return std::string(SDL_GetScancodeName(SDL_Scancode(sc))); };
 		SDL_StartTextInput();
-		SDL_GL_SetSwapInterval(1);
-		if (shot) glu::offscreen(W, H);
+		auto cursor = seat || shot ? app::GameCursor{} : app::activate_game_cursor(world.data().dir());
+		if (SDL_GL_SetSwapInterval(seat ? 0 : 1) < 0 && !shot && !seat)
+			fprintf(stderr, "VSync unavailable: %s\n", SDL_GetError());
+		if (!seat && !shot) app.change_window = [&](const game::ui::AppManager::RenderOptions &mode) {
+			const bool was_borderless = app::borderless(win);
+			if (!app::set_borderless(win, mode.borderless != 0)) {
+				fprintf(stderr, "Display mode change failed: %s\n", SDL_GetError());
+				return false;
+			}
+			if (!mode.borderless && (was_borderless || mode.res_x != app.render_global.res_x || mode.res_y != app.render_global.res_y))
+				SDL_SetWindowSize(win, std::max(320, mode.res_x), std::max(240, mode.res_y));
+			return true;
+		};
+		game_icon::WindowIcon window_icon;
+		if (!shot && !seat) window_icon.set(win, world.data().dir());
+		const auto &game_view=view;
+		const GLuint output=(shot || seat) ? glu::offscreen(W,H) : 0;
 		view.init_gl();
 		view.follow_scene = true;
 		render::ActorMeshRenderer actors_r;
@@ -881,12 +1062,40 @@ int main(int argc, char **argv) {
 		render::OverlayRenderer overlay;
 		overlay.load(world.data());
 		audio::Mixer mixer;
-		if (!shot && !mixer.open()) fprintf(stderr, "no audio device: %s\n", SDL_GetError());
+		if (!shot && !mixer.open(!seat || seat.seat()==0)) fprintf(stderr, "no audio device: %s\n", SDL_GetError());
+		const bool record_shot = shot && getenv("OPENBG_RECORD_AUDIO");
+		if (record_shot) mixer.open_offline(44100);
+#ifdef OPENBG_AUDIO_EXTENSIONS
+		audio::ABBinding audio_ab;
+		audio_ab.load(app.registry_string(audio::ABBinding::registry_key));
+		const GLuint audio_badge = audio::attach_options(app, mixer.audio_settings(),audio_ab);
+		Uint32 audio_ab_until=0;
+#endif
+		double shot_audio_carry=0;
 		// Render ticks pass real time even while the scene is autopaused (the renderer's clock).
 		world.render_ticks_per_frame = false;
 		auto gui_only = [](const game::GameObject *o) { return game::in_gui(*o) && game::gui_view(*o) == 0; };
 		auto picker_only = [](const game::GameObject *o) { return game::in_gui(*o) && game::gui_view(*o) == 1; };
 		render::FighterRenderer picker_model;
+		app::ReplayReview review;
+		auto review_session = [&]() -> uint32_t {
+			if (!game::replaying(world)) return 0;
+			const auto *s = game::replay_session(world);
+			return s && s->obj ? s->obj->handle : 0;
+		};
+		auto review_paused = [&] {
+			return world.vcr_shown && world.time_scale==0.f && app.notifications.empty();
+		};
+		app.replay_review = [&](int action) {
+			const unsigned session = review_session();
+			const bool paused = review_paused();
+			review.sync(session,paused);
+			if (session && paused) review.request(action);
+		};
+		app.replay_review_key = [&](int sym) {
+			return review_paused() &&
+			       (sym ? review.key(sym<0 ? -sym : sym,sym>0) : review.showing());
+		};
 		uint32_t picker_robot_shown = 0;
 		Viewport vpt = gui_viewport(W, H);
 		app.text_width = [&](const std::string &t, float size) { return overlay.text_width(t, size, vpt.w, vpt.h); };
@@ -901,31 +1110,139 @@ int main(int argc, char **argv) {
 		de::Transform listener;
 		listener.t = {0.5f, 0.5f / aspect, cam_d};
 
+		pad::Capture capture_pad(shot!=nullptr);
+		pad::Capture capture_two(shot!=nullptr,"OPENBG_PAD2_CAPTURE");
+		play::Capture desktop_capture(shot!=nullptr);
+		bool scripted_input=capture_pad.enabled() || capture_two.enabled() || desktop_capture.enabled();
+		pad::Gamepad physical(!seat && (!shot || scripted_input),shot ? &pad::Capture::only_virtual : nullptr);
+		pad::Gamepad &controller=seat ? seat.player() : physical;
+		unsigned prior_cmd=0;
+		std::string prior_view;
+		if (seat) {
+			if (const char *mapping=getenv("OPENBG_PAD_BINDINGS")) controller.configure(mapping);
+		}
+		play::Controls desk(!shot || scripted_input);
+		auto fighting=[&] {
+			return !app.current && !app.next && app.notifications.empty() && world.session && !world.relative_mouse;
+		};
+		capture_pad.attach();
+		pad::Menu pad_menu;
+		pad::StickMoves stick_moves;
+		app::PracticeControl exercise;
+		exercise.start(!seat && !host && join.empty() && replay_path.empty() && launch=="Practice");
+		view.glance.start(exercise.armed() ? pad::Glance::Mode::Flick : pad::Glance::Mode::Swivel);
+		pad_menu.connect_glance(view.glance.mode);
 		bool running = true, ui_begun = false;
+		bool mouse_hidden_for_pad = false;
+		const char *marker_setting=std::getenv("OPENBG_AUDIO_MARK_KEY");
+		const auto configured_marker=marker_setting ? SDL_GetKeyFromName(marker_setting) : SDLK_UNKNOWN;
+		const auto marker_key=configured_marker==SDLK_UNKNOWN ? SDLK_m : configured_marker;
+		const auto marker_scancode=SDL_GetScancodeFromKey(marker_key);
+		unsigned audio_mark = 0;
+		Uint32 audio_mark_until = 0;
 		double accum = 0;
 		Uint64 last = SDL_GetPerformanceCounter(), last_render = last;
 		for (int fr = 0; running;) {
 			SDL_Event e;
-			while (SDL_PollEvent(&e)) {
+			capture_pad.step(fr);
+			capture_two.step(fr);
+			desktop_capture.step(fr);
+			while (seat ? seat.poll(e) : SDL_PollEvent(&e)) {
+				if (app.change_window && (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) && app::fullscreen_shortcut(e.key)) {
+					if (e.type == SDL_KEYDOWN && !e.key.repeat) {
+						if (app.current && app.current->gui) app.current->gui->controller_popup_key(SDLK_ESCAPE);
+						auto mode = app.render_global;
+						mode.borderless = !app::borderless(win);
+						app.apply_video(mode);
+					}
+					continue;
+				}
+				if (e.type==SDL_KEYUP && review.release(e.key.keysym.sym)) continue;
+				if (e.type==SDL_KEYDOWN && e.key.repeat && review.holding(e.key.keysym.sym)) continue;
+				if (relit::key(e) || view.glance.key(e)) continue;
+				if (!seat && e.type==SDL_KEYDOWN && !e.key.repeat && e.key.keysym.sym==SDLK_F2 &&
+				    (e.key.keysym.mod & KMOD_CTRL) && (fighting() || (app.current &&
+				    (app.current->name=="InGameMenu" || app.current->name=="Options"))) && app.request_audio_tuner()) continue;
+				if (!seat && mixer.marks_enabled() && e.type==SDL_KEYDOWN && e.key.keysym.sym==marker_key &&
+				    !(e.key.keysym.mod & (KMOD_CTRL | KMOD_ALT | KMOD_GUI)) &&
+				    (fighting() || (app.current && app.current->name=="Options" && app.current->gui &&
+				                    app.current->gui->directional_dialog()))) {
+					if (!e.key.repeat) {
+						audio_mark=mixer.mark(world);
+						audio_mark_until=SDL_GetTicks()+1800;
+					}
+					continue;
+				}
+#ifdef OPENBG_AUDIO_EXTENSIONS
+				if ((e.type==SDL_KEYDOWN || e.type==SDL_KEYUP) && audio_ab.matches(e.key)) {
+					if (e.type==SDL_KEYDOWN && !e.key.repeat && mixer.toggle_effect())
+						audio_ab_until=SDL_GetTicks()+1800;
+					continue;
+				}
+#endif
+				// A page can open a settings dialog after the previous pad tick,
+				// or via a click in this pump. Reserve the current owner before
+				// accepting another controller's Start. Detach clears the lock.
+				if (!seat) {
+					if (controller.connected() && app.current && app.current->gui &&
+					    app.current->gui->directional_dialog()) controller.lock_editor(true);
+					controller.event(e);
+				}
+				bool controls_hit=false;
+				if (e.type==SDL_MOUSEBUTTONDOWN && e.button.button==SDL_BUTTON_LEFT && pad_menu.visible(app)) {
+					int ww=0,wh=0,dw=0,dh=0;
+					SDL_GetWindowSize(win,&ww,&wh);
+					SDL_GL_GetDrawableSize(win,&dw,&dh);
+					float mx=(e.button.x*float(dw)/std::max(1,ww)-vpt.x)/std::max(1,vpt.w);
+					float my=(e.button.y*float(dh)/std::max(1,wh)-(dh-vpt.y-vpt.h))/std::max(1,vpt.h);
+					controls_hit=mx>=.015f && mx<.405f && my>=.02f && my<.08f;
+				}
+				bool panel=pad_menu.editing();
+				if (desk.route(e,controller,fighting(),controls_hit,panel,[&] {
+					bool opened=pad_menu.open_settings(controller,app);
+					if (opened) fprintf(stderr,"[input] opened Controls using %s\n",controls_hit?"the pointer":"the keyboard");
+					return opened;
+				})) continue;
+				if (pad_menu.event(e)) continue;
+				if (app.current && app.current->gui && app.current->gui->directional_dialog()) {
+					auto &gui = *app.current->gui;
+					if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
+					    e.window.event == SDL_WINDOWEVENT_MINIMIZED)) gui.key(SDLK_ESCAPE);
+					if (e.type == SDL_KEYDOWN && app.notifications.empty()) {
+						const auto sym = e.key.keysym.sym;
+						if (!e.key.repeat || sym == SDLK_UP || sym == SDLK_DOWN ||
+						    sym == SDLK_LEFT || sym == SDLK_RIGHT) gui.key(sym);
+						continue;
+					}
+				}
+				if (e.type == SDL_KEYDOWN && e.key.repeat && app.current && app.current->name == "Options" &&
+				    app.extend_audio && (e.key.keysym.sym == SDLK_ESCAPE || e.key.keysym.sym == SDLK_RETURN ||
+				    e.key.keysym.sym == SDLK_KP_ENTER || e.key.keysym.sym == SDLK_x)) continue;
 				if (e.type == SDL_QUIT) {
 					// The window was closed (its close button, Alt+F4, or Windows asked): say so, so a quit
 					// is not taken for a crash.
 					fprintf(stderr, "[exit] the window was closed (frame %d)\n", fr);
 					running = false;
 				}
-				if (e.type == SDL_MOUSEMOTION) {
+				bool position_click = app.current && pad_menu.position_click();
+				if (e.type == SDL_MOUSEMOTION || position_click) {
 					int ww, wh, dw, dh;
 					SDL_GetWindowSize(win, &ww, &wh);
 					SDL_GL_GetDrawableSize(win, &dw, &dh);
-					float px = float(e.motion.x) * float(dw) / float(ww), py = float(e.motion.y) * float(dh) / float(wh);
-					float mx = (px - float(vpt.x)) / float(vpt.w), my = (py - float(dh - vpt.y - vpt.h)) / float(vpt.h);
+					if (ww <= 0 || wh <= 0 || dw <= 0 || dh <= 0) continue;
+					// A resize can precede the click in the same event batch.
+					// Keep positions outside the viewport outside the menu.
+					const auto area = gui_viewport(dw, dh);
+					float px = float(position_click ? e.button.x : e.motion.x) * float(dw) / float(ww);
+					float py = float(position_click ? e.button.y : e.motion.y) * float(dh) / float(wh);
+					float mx = (px - float(area.x)) / float(area.w), my = (py - float(dh - area.y - area.h)) / float(area.h);
 					app.mouse_move(mx, my);
 					world.mouse_x = mx;
 					world.mouse_y = 1 - my;
-					if (world.relative_mouse) world.mouse_motion[0] += float(e.motion.xrel), world.mouse_motion[1] += float(e.motion.yrel);
+					if (!position_click && world.relative_mouse) world.mouse_motion[0] += float(e.motion.xrel), world.mouse_motion[1] += float(e.motion.yrel);
 				}
 				if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP || e.type == SDL_MOUSEBUTTONDOWN) {
-					SDL_Keymod mods = SDL_GetModState();
+					SDL_Keymod mods = seat ? seat.mods() : SDL_GetModState();
 					app.shift_held = (mods & KMOD_SHIFT) != 0;
 					app.ctrl_held = (mods & KMOD_CTRL) != 0;
 				}
@@ -943,7 +1260,8 @@ int main(int argc, char **argv) {
 					app.snapshot_requested = true;
 					fprintf(stderr, "[capture] F9 at frame %u: the lights, effects and glow passes of frame %u follow\n", world.frame(), world.capture_frame);
 				}
-				if (e.type == SDL_KEYDOWN) app.key(int(e.key.keysym.sym), int(e.key.keysym.scancode));
+				if (e.type == SDL_KEYDOWN && !(e.key.repeat && review.showing()))
+					app.key(int(e.key.keysym.sym), int(e.key.keysym.scancode));
 				if (e.type == SDL_TEXTINPUT) app.text(e.text.text);
 				if (e.type == SDL_MOUSEWHEEL) app.wheel(e.wheel.y);
 			}
@@ -955,6 +1273,7 @@ int main(int argc, char **argv) {
 					else app.set_last();
 				}
 			}
+			desk.after_events(controller);
 			// Screenshot and headless runs neither load nor save the user's registry.
 			if (!shot && !headless && world.registry != saved_registry) {
 				save_registry(world.registry);
@@ -972,7 +1291,7 @@ int main(int argc, char **argv) {
 			if (shot && netgame.state() == game::NetGame::State::Idle && !(app.current && app.current->wall_clock)) {
 				frame_ms = game::World::kFrameMs;
 				accum = 0;
-			} else if (accum >= game::World::kFrameMs) {
+			} else {
 				// Catch-up is bounded: a tick's cost grows with the time it advances, so making up
 				// a slow frame in the next one made that one slow too, and a seven-fighter match on a
 				// laptop spiralled into frames of 30 steps until the game stopped responding. Alone,
@@ -980,9 +1299,10 @@ int main(int argc, char **argv) {
 				// instead); in a network game up to 250 ms, and the clock sync makes up the rest.
 				const auto ns = netgame.state();
 				const bool networked = ns == game::NetGame::State::Hosting || ns == game::NetGame::State::Joined || ns == game::NetGame::State::Connecting;
-				const double cap = networked ? 250.0 : 100.0;
-				frame_ms = uint32_t(std::min(accum, cap));
-				accum = accum > cap ? 0 : accum - frame_ms;
+				const uint32_t cap = networked ? 250u : 100u;
+				// The visible window is paced by buffer swaps. Offscreen clients and captures
+				// keep their existing update cadence, independent of the monitor.
+				frame_ms = app::take_frame_ms(accum, shot || seat ? game::World::kFrameMs : 1u, cap);
 			}
 			if (frame_ms == 0) {
 				SDL_Delay(1);
@@ -1011,18 +1331,47 @@ int main(int argc, char **argv) {
 			// The user's creature hears the keyboard unless a page is up that disables its input
 			// (DE_CAppManager::IsUIManagerDisableUserCreatureInput).
 			world.input = {};
-			if (!shot && !(app.current && app.current->input_off)) {
+			const bool combat=fighting();
+			desk.tick(frame_ms,combat);
+			if (!shot && !desk.modern() && !desk.controls_locked() && !(app.current && app.current->input_off)) {
 				// The options' key bindings, in AppManager::actions() order.
 				static bool game::Input::*const fields[] = {&game::Input::up, &game::Input::down, &game::Input::left, &game::Input::right,
 				                                             &game::Input::left_punch, &game::Input::right_punch, &game::Input::left_kick,
 				                                             &game::Input::right_kick, &game::Input::jump, &game::Input::evade, &game::Input::duck};
-				const Uint8 *k = SDL_GetKeyboardState(nullptr);
+				const Uint8 *k = seat ? seat.keys() : SDL_GetKeyboardState(nullptr);
 				for (size_t i = 0; i < std::size(fields) && i < game::ui::AppManager::actions().size(); ++i) {
 					int sc = app.binding(i);
+					if (!seat && mixer.marks_enabled() && sc==marker_scancode) continue;
 					if (sc > 0 && sc < SDL_NUM_SCANCODES && k[sc]) world.input.*fields[i] = true;
 				}
 			}
 			if (shot && !(app.current && app.current->input_off)) held(world.input, fr);
+			if (!shot || scripted_input) {
+				if (desk.modern() || desk.controls_locked()) desk.apply(world.input);
+				const game::Input desktop=world.input;
+				pad_menu.tick(controller,app,frame_ms);
+				if (!shot && !seat && pad_menu.controller_pointer() != mouse_hidden_for_pad) {
+					mouse_hidden_for_pad = pad_menu.controller_pointer();
+					SDL_ShowCursor(mouse_hidden_for_pad ? SDL_DISABLE : SDL_ENABLE);
+				}
+				const bool active_input=combat && fighting() && !pad_menu.editing() && !controller.waiting();
+				const bool evade_stick=view.glance.mode==pad::Glance::Mode::Evade;
+				// The movement comparison owns RS only in camera modes.
+				exercise.sample(world,view.fighters,pad_menu.trial_frame(),controller,desktop,
+				                !evade_stick && active_input && netgame.state()==game::NetGame::State::Idle,frame_ms);
+				stick_moves.apply(evade_stick && active_input && !game::replaying(world),view.fighters,
+				                  pad_menu.trial_frame(),controller,frame_ms,desktop,world.input);
+				if (controller.waiting()) world.input={};
+				if (scripted_input && getenv("OPENBG_INPUT_TRACE")) fprintf(stderr,
+				    "[input %d] pad=%d count=%d wait=%d ready=%d menu=%d edit=%d u%d d%d l%d r%d lp%d rp%d lk%d rk%d jump%d evade%d\n",
+				    fr,controller.number(),controller.available(),controller.waiting(),controller.ready(),!!app.current,pad_menu.editing(),
+				    world.input.up,world.input.down,world.input.left,world.input.right,world.input.left_punch,world.input.right_punch,
+				    world.input.left_kick,world.input.right_kick,world.input.jump,world.input.evade);
+				desk.end_frame();
+			}
+			if (capture_pad.enabled() && (world.input.left_punch || world.input.right_punch || world.input.right_kick || world.input.left_kick))
+				fprintf(stderr,"[capture pad] frame %d LP=%d RP=%d LK=%d RK=%d\n",fr,int(world.input.left_punch),
+				        int(world.input.right_punch),int(world.input.left_kick),int(world.input.right_kick));
 			app.update();
 			rules_displayed();
 			PERF_ZONE("frame.all_cpu");
@@ -1031,8 +1380,14 @@ int main(int argc, char **argv) {
 				world.tick_gui(1, picker->scene_paused ? 0 : frame_ms);
 				picker->scene_paused = false;
 			}
+			// Only the local game waits for input ownership. Remote sessions keep advancing.
+			app.waiting_for_local_input = controller.waiting() && netgame.state() == game::NetGame::State::Idle;
 			world.autopaused = app.autopaused();
+			world.buffer_local_input(!seat && !world.autopaused && fighting() && !controller.waiting() &&
+			                          netgame.state() == game::NetGame::State::Idle && !game::replaying(world),
+			                          frame_ms, controller.owner_epoch());
 			{ PERF_ZONE("frame.world_tick"); world.tick(netgame.frame_ms(frame_ms)); }
+			exercise.finish(world,fr);
 			netgame.update();
 			net_trace(fr);
 			// Every 10 s of a network game, the link and the sync since the last line, for a player to
@@ -1066,8 +1421,15 @@ int main(int argc, char **argv) {
 			++fr;
 			static const int state_every = getenv("OPENBG_DEBUG_STATE") ? std::max(1, atoi(getenv("OPENBG_DEBUG_STATE"))) : 0;
 			if (state_every && fr % state_every == 0) print_state(world, fr);
-			mixer.play_requests(world, view.player ? view.ear() : listener);
+			mixer.play_requests(world, view.player ? view.ear() : listener,
+					view.player && netgame.state()==game::NetGame::State::Idle ? view.player->actor->handle : 0);
 			mixer.update_music(world);
+			if (record_shot) {
+				shot_audio_carry+=44100.0*world.frame_ms()/1000.0;
+				const int count=int(shot_audio_carry);
+				shot_audio_carry-=count;
+				mixer.pump(count);
+			}
 			{
 				Uint64 t = SDL_GetPerformanceCounter();
 				float ms = shot ? float(game::World::kFrameMs) : float(double(t - last_render) * 1000.0 / double(SDL_GetPerformanceFrequency()));
@@ -1077,25 +1439,37 @@ int main(int argc, char **argv) {
 			}
 
 			int dw = W, dh = H;
-			if (!shot) SDL_GL_GetDrawableSize(win, &dw, &dh);
+			if (!shot && !seat) SDL_GL_GetDrawableSize(win, &dw, &dh);
 			vpt = gui_viewport(dw, dh);
 			{
 				// Controls are sized in the original's screen pixels: window points, not a HiDPI
 				// display's drawable pixels.
 				int ww = dw, wh = dh;
-				if (!shot) SDL_GetWindowSize(win, &ww, &wh);
+				if (!shot && !seat) SDL_GetWindowSize(win, &ww, &wh);
 				float points = dw > 0 ? float(ww) / float(dw) : 1.0f;
 				app.view_w = int(float(vpt.w) * points), app.view_h = int(float(vpt.h) * points);
 			}
 			glViewport(0, 0, dw, dh);
 			// A session's scene (DE_CSceneViewerControl3d over the whole window), then the GUI.
 			bool game_shown = world.session != nullptr;
+			const bool loading_rules=(app.current && app.current->name=="Rules") || (app.next && app.next->name=="Rules");
+			const bool loading_gutters = vpt.wide && loading_rules;
+			view.loading_gutters=loading_gutters;
+			const bool can_view=game_shown && combat && fighting() && !pad_menu.editing() && !controller.waiting();
+			view.gameplay_view = can_view;
+			view.orbit.sample(can_view && exercise.custom_view(),exercise.state,pad_menu.look(),frame_ms,controller.owner_epoch());
+			view.glance.sample(can_view && !exercise.active ? pad_menu.look() : pad::Look{},frame_ms,controller.owner_epoch());
 			if (game_shown) {
 				render::g_capture = world.capturing();
 				{ PERF_ZONE("frame.view_draw"); view.draw(dw, dh, fr, shot != nullptr); }
+				exercise.view_offset=view.orbit.yaw();
 				render::g_capture = false;
 				game_shown = view.has_arena();
 			}
+			const uint32_t reviewing = review_session();
+			review.sync(reviewing, game_shown && review_paused());
+			if (game_shown && reviewing && review_paused())
+				review.capture(dw,dh,unsigned(std::max(0.f,world.scene_ms())));
 			test_switches(fr);
 			// The frame's captures (CRenderTargetImage::Capture): the scene from each camera into
 			// its image's 256 x 256 target.
@@ -1129,7 +1503,7 @@ int main(int argc, char **argv) {
 					glu::write_png(out.c_str(), 256, 256, px);
 					fprintf(stderr, "capture %s from %s\n", out.c_str(), camera->name.c_str());
 				}
-				glBindFramebuffer(GL_FRAMEBUFFER, 0);
+				glBindFramebuffer(GL_FRAMEBUFFER, output);
 				glViewport(0, 0, dw, dh);
 			}
 			world.capture_requests.clear();
@@ -1237,6 +1611,7 @@ int main(int argc, char **argv) {
 			particles_r.only = nullptr;
 			if (!game_shown) {
 				overlay.draw_world(world, vp);
+				if (loading_gutters) overlay.loading_gutters(dw,dh);
 				overlay.draw(world, vpt.wide ? dw : vpt.w, vpt.h);
 			}
 			if (vpt.wide) glViewport(vpt.x, vpt.y, vpt.w, vpt.h);
@@ -1256,6 +1631,8 @@ int main(int argc, char **argv) {
 					if (d.kind == game::ui::DrawItem::Quad) overlay.quad4(d.pts, d.cols, vpt.w, vpt.h);
 					else if (d.kind == game::ui::DrawItem::Text && d.cell) overlay.label_cell(d.text, d.x0, d.y0, d.size, d.rgba, vpt.w, vpt.h, d.centered);
 					else if (d.kind == game::ui::DrawItem::Rect) overlay.rect(d.x0, d.y0, d.x1, d.y1, d.rgba, vpt.w, vpt.h);
+					else if (d.kind == game::ui::DrawItem::Texture)
+						overlay.texture_rect(d.render_target, d.x0, d.y0, d.x1, d.y1, vpt.w, vpt.h);
 					else if (d.kind == game::ui::DrawItem::Image && d.render_target) {
 						if (auto it = render_targets.find(d.render_target); it != render_targets.end()) overlay.texture_rect(it->second.tex, d.x0, d.y0, d.x1, d.y1, vpt.w, vpt.h);
 					} else if (d.kind == game::ui::DrawItem::Image) overlay.image_rect(d.image, d.x0, d.y0, d.x1, d.y1, vpt.w, vpt.h, d.rgba);
@@ -1268,26 +1645,70 @@ int main(int argc, char **argv) {
 				game::ui::UIPtr page = app.current;
 				if (page->gui) page->gui->paint(items);
 				page->draw(app, items);
-				if (page->gui) page->gui->paint_over(items);
+				const bool settings = page->gui && page->gui->directional_dialog();
+				if (page->gui && !settings) page->gui->paint_over(items);
 				draw_items(items);
 				for (auto &c : app.current->controls) {
 					overlay.label(c.text, (c.left + c.right) / 2, (c.top + c.bottom) / 2, 16.0f / 600.0f, white, vpt.w, vpt.h);
 					const float cover[4] = {0, 0, 0, 0.5f};
 					if (c.read_only) overlay.rect(c.left, c.top, c.right, c.bottom, cover, vpt.w, vpt.h);
 				}
+				if (settings) {
+					// The page's 3D button labels are drawn separately. The modal
+					// panel must cover those labels along with the volume sliders.
+					items.clear();
+					page->gui->paint_over(items);
+					draw_items(items);
+				}
 			}
-			// The doors close over the page's controls, which are 3D controls behind them in the original.
-			if (vpt.wide) glViewport(0, 0, dw, dh);
-			actors_r.draw(world.data(), doors, vp, eye);
-			if (vpt.wide) glViewport(vpt.x, vpt.y, vpt.w, vpt.h);
-			render::g_lighting = game_lighting;
+			if (!vpt.wide) {
+				actors_r.draw(world.data(), doors, vp, eye);
+				render::g_lighting = game_lighting;
+			}
 			if (game::ui::Gui *g = app.notification_gui()) {
 				std::vector<game::ui::DrawItem> items;
 				g->paint(items);
 				g->paint_over(items);
 				draw_items(items);
 			}
+			if (pad_menu.visible(app)) {
+				std::vector<game::ui::DrawItem> controls;
+				pad_menu.paint(controls, vpt.w, vpt.h);
+				draw_items(controls);
+			}
 			glViewport(0, 0, dw, dh);
+			if (game_shown && reviewing && review_paused())
+				review.draw(overlay,dw,dh);
+			if (game_shown && fighting() && !desk.diagnostic() && !controller.waiting()) {
+				if (exercise.active) exercise.draw(overlay,game_view.orbit,dw,dh);
+				else game_view.glance.draw(overlay,dw,dh);
+			}
+			if (!pad_menu.editing() || controller.waiting() || desk.diagnostic())
+				desk.draw(overlay,controller,world.input,dw,dh,!!app.current,seat.keyboard_available(),bool(seat));
+			if (audio_mark_until && !SDL_TICKS_PASSED(SDL_GetTicks(),audio_mark_until)) {
+				const float pale[4]={.85f,.98f,1.f,1.f};
+				overlay.label(audio_mark ? "Audio mark " + std::to_string(audio_mark) : "Audio mark could not be saved",
+				              .5f,.13f,.021f,pale,dw,dh);
+			}
+#ifdef OPENBG_AUDIO_EXTENSIONS
+			if (audio_ab_until && !SDL_TICKS_PASSED(SDL_GetTicks(),audio_ab_until)) {
+				const float pale[4]={.85f,.98f,1.f,1.f};
+				overlay.label(mixer.effect_enabled() ? "A  FlakAudio" : "B  Original mix",
+				              .5f,.17f,.021f,pale,dw,dh);
+			}
+#endif
+			if (vpt.wide) {
+				if (!doors.empty()) {
+					// Fill the full window with the authored 4:3 blades. Composite them
+					// over the side panels and both pages' UI throughout the hand-off.
+					float door_projection[16], door_vp[16];
+					glu::perspective(door_projection, vfov, aspect, 0.01f, 100.0f);
+					glu::mul(door_vp, door_projection, view);
+					glClear(GL_DEPTH_BUFFER_BIT);
+					actors_r.draw(world.data(), doors, door_vp, eye);
+				}
+				render::g_lighting = game_lighting;
+			}
 			// The VCR's Snapshot (TakeScreenShot): the drawn frame, saved to the Pictures folder.
 			if (app.snapshot_requested) {
 				app.snapshot_requested = false;
@@ -1324,6 +1745,7 @@ int main(int argc, char **argv) {
 					std::vector<uint8_t> px(size_t(W) * H * 4);
 					glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
 					glu::write_png(out.c_str(), W, H, px);
+					relit::capture_surface(out.c_str(),W,H);
 					printf("wrote %s\n", out.c_str());
 				};
 				if (fr >= frames) {
@@ -1336,17 +1758,62 @@ int main(int argc, char **argv) {
 				}
 				continue;
 			}
-			SDL_GL_SwapWindow(win);
+			if (seat) {
+				const auto &in=world.input;
+				const unsigned cmd=in.up + 2*in.down + 4*in.left + 8*in.right + 16*in.left_punch + 32*in.right_punch +
+				                   64*in.left_kick + 128*in.right_kick + 256*in.evade + 512*in.jump + 1024*in.duck;
+				const auto local=std::find_if(game_view.fighters.begin(),game_view.fighters.end(),[](auto *fighter) {
+					return fighter && fighter->actor && fighter->actor->user_controlled && fighter->actor->spawned;
+				});
+				const bool owned=local!=game_view.fighters.end();
+				couch::Stage stage=couch::Connecting;
+				if (netgame.state()==game::NetGame::State::Joined) {
+					stage=game_shown && fighting() && owned
+					      ? couch::Playing : app.current ? couch::Picking : couch::Joined;
+					// A later join may be sequenced while the previous round
+					// is still live. It has a slot but no controlled fighter.
+					if (stage==couch::Joined && game_shown && !owned && world.session->net_status==1000)
+						stage=couch::AwaitingFighter;
+				} else if (netgame.state()==game::NetGame::State::Closed || joined_once) stage=couch::Left;
+				if (seat.diagnostic()) {
+					std::string who=owned ? (*local)->actor->name : "-";
+					if (cmd!=prior_cmd || who!=prior_view || fr%100==0) {
+						fprintf(stderr,"[seat %d] frame %d view %s pad %d stage %u input %u\n",
+						        seat.seat()+1,fr,who.c_str(),controller.number(),unsigned(stage),cmd);
+						prior_cmd=cmd; prior_view=who;
+					}
+				}
+				seat.present(fr,stage,cmd,controller.number());
+			} else SDL_GL_SwapWindow(win);
 		}
+		if (mouse_hidden_for_pad) SDL_ShowCursor(SDL_ENABLE);
+		view.orbit.shutdown();
+		app.replay_review = {};
+		app.replay_review_key = {};
+		review.shutdown();
+#ifdef OPENBG_AUDIO_EXTENSIONS
+		app.extend_audio = {};
+		if (audio_badge) glDeleteTextures(1, &audio_badge);
+#endif
+		relit::shutdown();
 		SDL_GL_DeleteContext(ctx);
+		capture_two.detach();
+		capture_pad.detach();
+		controller.stop();
+		cursor.reset();
 		SDL_DestroyWindow(win);
 		SDL_Quit();
 		if (shot) {
 			for (auto &l : world.log) printf("log: %s\n", l.c_str());
 			for (auto &[k, n] : world.missing()) printf("missing native: %s (%llu calls)\n", k.c_str(), (unsigned long long)n);
 		}
+#endif
 	} catch (const std::exception &e) {
+#ifdef OPENBG_HOST_ONLY
+		runtime.failed(e.what());
+#else
 		fprintf(stderr, "error: %s\n", e.what());
+#endif
 		return 1;
 	}
 	return 0;

@@ -69,6 +69,13 @@ FrameLights collect_lights(game::World &world, int fr, const std::function<bool(
 			if (aff->shape == game::GameObject::Shape::Sphere) {
 				l.shape = SceneLight::kSphere;
 				l.inner = aff->hotspot, l.outer = aff->falloff;
+				// Hits can pile several spark projectors onto a surface already
+				// lit by the moving projectile. Keep the direct and particle passes.
+				l.projectile_source = aff->parent && aff->parent->name=="ProjectileActor";
+				if (l.projectile_source)
+					l.spill_control=std::clamp((l.outer-96.f)/144.f,0.f,1.f);
+				else if (aff->name=="SparkEffect" && lref.info().name=="SparkLight")
+					l.spill_control=1.f;
 			} else {
 				l.shape = SceneLight::kCone;
 				l.inner = aff->far_begin, l.outer = aff->far_end, l.umbra = aff->umbra, l.penumbra = aff->penumbra;
@@ -82,7 +89,8 @@ FrameLights collect_lights(game::World &world, int fr, const std::function<bool(
 			// back to the data's value and left the explosion lit for good.
 			de::LiveFloat live = [&world, aff](const de::ObjectRef &r) { return world.held_value(aff, r); };
 			// DE_CLight::Color: the timeless GetValue (a ModulatedRGBA's time member is always 0), rgb times alpha.
-			auto col = info.colour.eval(0, live);
+			const auto bound = world.bound_colour(aff, info.colour);
+			auto col = (bound ? *bound : info.colour).eval(0, live);
 			l.colour = {col[0] * col[3], col[1] * col[3], col[2] * col[3]};
 			l.intensity = info.intensity;
 			l.mask = info.mask();

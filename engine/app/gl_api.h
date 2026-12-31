@@ -32,6 +32,7 @@ inline bool load_gl() { return true; }
 	X(PFNGLATTACHSHADERPROC, glAttachShader)                             \
 	X(PFNGLBINDBUFFERPROC, glBindBuffer)                                 \
 	X(PFNGLBINDFRAMEBUFFERPROC, glBindFramebuffer)                       \
+	X(PFNGLBLITFRAMEBUFFERPROC, glBlitFramebuffer)                       \
 	X(PFNGLBINDRENDERBUFFERPROC, glBindRenderbuffer)                     \
 	X(PFNGLBINDVERTEXARRAYPROC, glBindVertexArray)                       \
 	X(PFNGLBUFFERDATAPROC, glBufferData)                                 \
@@ -81,6 +82,7 @@ OPENBG_GL_FUNCTIONS(OPENBG_GL_DECLARE)
 #define glAttachShader openbg_glAttachShader
 #define glBindBuffer openbg_glBindBuffer
 #define glBindFramebuffer openbg_glBindFramebuffer
+#define glBlitFramebuffer openbg_glBlitFramebuffer
 #define glBindRenderbuffer openbg_glBindRenderbuffer
 #define glBindVertexArray openbg_glBindVertexArray
 #define glBufferData openbg_glBufferData

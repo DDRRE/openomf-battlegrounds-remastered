@@ -1,4 +1,5 @@
 #include "game/runtime.h"
+#include "game/sound_contact_hooks.h"
 #include "game/perf.h"
 #include "game/bone_channels.h"
 #include "game/netplay.h"
@@ -376,6 +377,7 @@ void World::destroy(GameObject *o) {
 		if (!b->destroyed_seq) b->destroyed_seq = destroyed;
 		by_handle_.erase(b->handle);
 		relays.erase(b);
+		instance_colours_.erase(b);
 		root_session.erase(b);
 		b->spawned = false;
 		b->active = false;
@@ -1550,7 +1552,7 @@ void World::register_temporals() {
 	PERF_ZONE("tick.register_temporals");
 	if (!input_registered_) {
 		input_registered_ = true;
-		add_temporal(16, {Temporal::Input, 0, nullptr});  // DE_CJoystickInputManager +0x10c
+		add_temporal(16, {Temporal::Input, 0, nullptr}, nullptr);  // The local input clock stays unscaled.
 	}
 	for (GameObject *o : scene_objects()) {
 		register_creature(o);
@@ -1750,24 +1752,45 @@ void World::at_scene_ms(uint32_t at_ms, const std::function<void()> &f) {
 	scene_ms_set_ = was;
 }
 
+LocalInputSamples::State LocalInputSamples::encode(const Input &input) {
+	uint16_t buttons = uint16_t((input.left_punch ? 1 : 0) | (input.right_punch ? 2 : 0) |
+	                            (input.left_kick ? 4 : 0) | (input.right_kick ? 8 : 0) |
+	                            (input.jump ? 0x10 : 0) | (input.duck_evade() ? 0x20 : 0));
+	int dir = -1;  // bit index: 0 up, 1 up-right, 2 right, 3 down-right, 4 down, 5 down-left, 6 left, 7 up-left
+	if (input.up && input.right) dir = 1;
+	else if (input.down && input.right) dir = 3;
+	else if (input.down && input.left) dir = 5;
+	else if (input.up && input.left) dir = 7;
+	else if (input.up) dir = 0;
+	else if (input.right) dir = 2;
+	else if (input.down) dir = 4;
+	else if (input.left) dir = 6;
+	return {buttons, uint16_t(dir >= 0 ? 1u << dir : 0x100u)};
+}
+
+void LocalInputSamples::submit(const Input &input, bool active, uint32_t ms, uint32_t owner) {
+	const State now = encode(input);
+	active_ = active;
+	time_ += ms;
+	if (!active || owner != owner_) {
+		pending_.clear();
+		previous_ = active ? State{} : now;
+		owner_ = owner;
+	}
+	if (!active) return;
+	// A suspended input manager must not replay a backlog on its next tick.
+	while (!pending_.empty() && time_ - pending_.front().time > 64) pending_.pop_front();
+	if (now != previous_ && pending_.size() < 16) pending_.push_back({now, time_});
+	previous_ = now;
+}
+
 // DE_CJoystickInputManager::Tick (Creature 0x150020c0): a record per input change; older records
 // age by one per tick. Only the manager bound to a device records: the user's fighter's (the
 // others' have none). `manager` 0 is the stand-in for a user fighter without one.
 void World::input_tick(uint32_t manager) {
 	// The fighters' managers share one history; another bound pad (the observer's view-switching
 	// UserController) keeps only its last record, which is all Get2DOrientation reads.
-	auto directions = [this] {
-		int dir = -1;  // bit index: 0 up, 1 up-right, 2 right, 3 down-right, 4 down, 5 down-left, 6 left, 7 up-left
-		if (input.up && input.right) dir = 1;
-		else if (input.down && input.right) dir = 3;
-		else if (input.down && input.left) dir = 5;
-		else if (input.up && input.left) dir = 7;
-		else if (input.up) dir = 0;
-		else if (input.right) dir = 2;
-		else if (input.down) dir = 4;
-		else if (input.left) dir = 6;
-		return uint16_t(dir >= 0 ? 1u << dir : 0x100u);
-	};
+
 	auto records = [](const GameObject *x) {
 		if (!x || x->input_device < 0) return false;
 		for (const GameObject *p = x; p; p = p->parent) {
@@ -1777,9 +1800,11 @@ void World::input_tick(uint32_t manager) {
 	};
 	if (manager) {
 		GameObject *m = object(manager);
-		if (m && m->input_device >= 0 && !records(m)) m->pad_record = directions();
-		if (!records(m)) return;  // no device bound: nothing to record
-	} else {
+		if (m && m->input_device >= 0 && !records(m)) m->pad_record = LocalInputSamples::encode(input).directions;
+		// Buffered local controls age on the unscaled scene's input tick. A Turbo or
+		// Nitro session can run several fighter ticks while one device sample is current.
+		if (!records(m) || local_inputs_.active()) return;
+	} else if (!local_inputs_.active()) {
 		for (auto &s : temporal_sets_) {
 			for (auto &e : s.elements) {
 				if (e.kind != Temporal::Input || !e.handle) continue;
@@ -1788,15 +1813,20 @@ void World::input_tick(uint32_t manager) {
 		}
 	}
 	++input_ticks_;
-	uint16_t buttons = uint16_t((input.left_punch ? 1 : 0) | (input.right_punch ? 2 : 0) | (input.left_kick ? 4 : 0) |
-	                            (input.right_kick ? 8 : 0) | (input.jump ? 0x10 : 0) | (input.duck_evade() ? 0x20 : 0));
-	uint16_t dirs = directions();
-	if (input_history.empty() || input_history.back().buttons != buttons || input_history.back().directions != dirs) {
-		input_history.push_back({buttons, dirs, input_ticks_});
-		if (input_history.size() > 64) {
-			input_history.erase(input_history.begin());
-		}
-	}
+	auto record = [&](LocalInputSamples::State state) {
+		if (!input_history.empty() && input_history.back().buttons == state.buttons &&
+		    input_history.back().directions == state.directions) return;
+		input_history.push_back({state.buttons, state.directions, input_ticks_});
+		if (input_history.size() > 64) input_history.erase(input_history.begin());
+		static const bool trace = std::getenv("OPENBG_COMBAT_INPUT_TRACE") != nullptr;
+		if (trace) std::fprintf(stderr, "[combat input] frame=%u scene=%u poll=%u dir=%03x buttons=%02x\n",
+		                        frame(), scene_ms_, input_ticks_, unsigned(state.directions), unsigned(state.buttons));
+	};
+	// 2172 can insert several changes at age zero during one manager tick.
+	// Keep observed edges in order, then make the current sample the last
+	// record so a released direction cannot steer on a carried command.
+	local_inputs_.drain(record);
+	record(LocalInputSamples::encode(input));
 }
 
 // DE_CTemporalElementSet::AdvanceTime (Core 0x70072090): every element, newest first.
@@ -2315,6 +2345,37 @@ std::optional<float> World::held_value(const GameObject *from, const de::ObjectR
 	return std::nullopt;
 }
 
+void World::set_rgba_value(const GameObject *holder, const std::string &name, std::array<float, 4> rgba) {
+	instance_colours_[holder][name] = rgba;
+}
+
+std::optional<de::ColorValue> World::bound_colour(const GameObject *from, const de::ColorValue &colour) const {
+	if (instance_colours_.empty()) return std::nullopt;
+	if (!colour.color && !colour.map && colour.object) {
+		int steps = 0;
+		for (const GameObject *holder = from; holder && steps++ < 64; holder = holder->parent ? holder->parent : holder->detached_from) {
+			for (const GameObject *child : holder->children) {
+				if (child->file != colour.object.file || child->index != colour.object.index) continue;
+				auto values = instance_colours_.find(holder);
+				if (values == instance_colours_.end()) return std::nullopt;
+				auto value = values->second.find(child->name);
+				if (value == values->second.end()) return std::nullopt;
+				de::ColorValue bound = colour;
+				bound.rgba = value->second;
+				return bound;
+			}
+		}
+	}
+	if (colour.color) {
+		if (auto inner = bound_colour(from, *colour.color)) {
+			de::ColorValue bound = colour;
+			bound.color = std::make_shared<de::ColorValue>(std::move(*inner));
+			return bound;
+		}
+	}
+	return std::nullopt;
+}
+
 uint32_t World::creature_rate(GameObject *o) {
 	for (; o; o = o->parent) {
 		if (!o->is("Actor\\Creature")) continue;
@@ -2523,6 +2584,7 @@ uint32_t World::new_instance(vm::Executor &ex, uint32_t class_index, uint32_t co
 	const vm::ScriptClass *cls = ex.current_class();
 	std::string name = cls && class_index < cls->code.classes.size() ? cls->code.classes[class_index].name : "";
 	uint32_t a = make_instance(name, count);
+	if (sound_contacts.enabled() && name=="CObject::CAttackInfo") sound_contacts.restored(a, frame());
 	frame_instances_[a] = vm::kNativeInstanceSize * (count ? count : 1);
 	return a;
 }
@@ -2533,11 +2595,19 @@ uint32_t World::new_local_instance(vm::Executor &ex, uint32_t class_index, uint3
 	const vm::ScriptClass *cls = ex.current_class();
 	if (cls && class_index < cls->code.classes.size()) instance_classes_[a] = cls->code.classes[class_index].name;
 	frame_instances_[a] = vm::kNativeInstanceSize;
+	if (sound_contacts.enabled()) {
+		sound_contacts.invalidate(a);
+		if (cls && class_index < cls->code.classes.size() && cls->code.classes[class_index].name == "CObject::CAttackInfo")
+			sound_contacts.remember(source, a, frame());
+	}
 	return a;
 }
 
 // Freed with the closed instances, at the next tick (destroy_closed_instances).
-void World::destroy_instance(vm::Executor &, uint32_t instance) { instances_closed_.push_back(instance); }
+void World::destroy_instance(vm::Executor &, uint32_t instance) {
+	if (sound_contacts.enabled()) sound_contacts.invalidate(instance);
+	instances_closed_.push_back(instance);
+}
 
 uint32_t World::make_instance(const std::string &name, uint32_t count) {
 	uint32_t n = count ? count : 1;
@@ -2641,6 +2711,7 @@ void World::interface_execute(vm::Executor &ex, uint32_t iface, uint32_t method,
 		memcpy(frame.data(), mem_.ptr(args, n), n);
 	}
 	uint64_t gen = t->exec->generation();
+	SoundContactScope contact(*this, brain_of(ex), t, *m, frame);
 	if (!m->is_instant()) {
 		t->exec->set_state(*m, frame);
 		if (t != brain_of(ex)) settle(*this, *t, gen);
@@ -2652,6 +2723,7 @@ void World::interface_execute(vm::Executor &ex, uint32_t iface, uint32_t method,
 		log.push_back(t->owner->name + ": " + m->cm->signature + ": " + e.what());
 		return;
 	}
+	contact.completed();
 	if (t != brain_of(ex)) settle(*this, *t, gen);
 	if (m->return_size()) {
 		memcpy(mem_.ptr(result, m->return_size()), frame.data(), m->return_size());

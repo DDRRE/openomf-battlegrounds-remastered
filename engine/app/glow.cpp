@@ -55,6 +55,7 @@ const char *kCompFS = R"(#version 410 core
 in vec2 v_uv;
 uniform sampler2D glow, d64, d16;
 uniform int high_quality;
+uniform bool limit_headroom;
 out vec4 color;
 const vec2 axial[4] = vec2[](vec2(0.005859375, 0.0), vec2(0.0, 0.0078125), vec2(-0.005859375, 0.0), vec2(0.0, -0.0078125));
 const vec2 diagonal[4] = vec2[](vec2(-0.0041015623, -0.00546875), vec2(0.0041015623, -0.00546875), vec2(-0.0041015623, 0.00546875), vec2(0.0041015623, 0.00546875));
@@ -74,6 +75,13 @@ void main() {
 			h += texture(d16, v_uv + o * 1.5).rgb;
 		}
 		sum += clamp(h / 6.0 - 0.05, 0.0, 1.0);
+	}
+	// The wide and tight lobes can add to more than one. In the relit
+	// screen blend, roll the peak into the remaining headroom and retain hue.
+	if (limit_headroom) {
+		float peak = max(sum.r, max(sum.g, sum.b));
+		float excess = max(0.0, peak - 0.62);
+		sum *= 1.0 - (excess - 0.32 * excess / (0.32 + excess)) / max(peak, 0.001);
 	}
 	color = vec4(sum, 1.0);
 }
@@ -124,7 +132,23 @@ void GlowRenderer::begin() {
 	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 }
 
-void GlowRenderer::end(int w, int h) {
+GLuint GlowRenderer::suspend() {
+	glBindFramebuffer(GL_FRAMEBUFFER, prev_fbo_);
+	glViewport(prev_vp_[0], prev_vp_[1], prev_vp_[2], prev_vp_[3]);
+	return glow_.tex;
+}
+
+void GlowRenderer::resume_particles() {
+	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo_);
+	glGetIntegerv(GL_VIEWPORT, prev_vp_);
+	into(glow_);
+	glClearColor(0, 0, 0, 1);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glEnable(GL_DEPTH_TEST);
+	glDepthMask(GL_TRUE);
+}
+
+void GlowRenderer::end(int w, int h, bool screen) {
 	glDisable(GL_DEPTH_TEST);
 	glDepthMask(GL_FALSE);
 	glDisable(GL_BLEND);
@@ -161,6 +185,7 @@ void GlowRenderer::end(int w, int h) {
 	glUniform1i(glGetUniformLocation(comp_, "d64"), 1);
 	glUniform1i(glGetUniformLocation(comp_, "d16"), 2);
 	glUniform1i(glGetUniformLocation(comp_, "high_quality"), 1);
+	glUniform1i(glGetUniformLocation(comp_, "limit_headroom"), screen);
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, spare_.tex);
 	glActiveTexture(GL_TEXTURE1);
@@ -168,9 +193,11 @@ void GlowRenderer::end(int w, int h) {
 	glActiveTexture(GL_TEXTURE2);
 	glBindTexture(GL_TEXTURE_2D, d16_.tex);
 	glEnable(GL_BLEND);
-	glBlendFunc(GL_ONE, GL_ONE);
+	// In a tone-mapped scene, spend only the remaining channel headroom.
+	glBlendFunc(screen ? GL_ONE_MINUS_DST_COLOR : GL_ONE, GL_ONE);
 	glDrawArrays(GL_TRIANGLES, 0, 3);
 	glDisable(GL_BLEND);
+	if (screen) glBlendFunc(GL_ONE, GL_ONE);
 	glActiveTexture(GL_TEXTURE0);
 	glEnable(GL_DEPTH_TEST);
 	glDepthMask(GL_TRUE);

@@ -16,8 +16,11 @@ class GlowRenderer {
 public:
 	// Bind the glow target, cleared to black; draw the glow layer after this.
 	void begin();
+	// Sample the fighter pass during resolve, then reuse depth for particles.
+	GLuint suspend();
+	void resume_particles();
 	// Spread and reduce it, then add it over the default framebuffer (w x h).
-	void end(int w, int h);
+	void end(int w, int h, bool screen = false);
 
 private:
 	struct Target {

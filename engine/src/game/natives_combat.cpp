@@ -21,8 +21,10 @@
 #include "game/netplay.h"
 #include "game/replay.h"
 #include "game/forces.h"
+#include "game/hit_effect_packet.h"
 #include "game/particles.h"
 #include "game/runtime.h"
+#include "game/sound_contact_hooks.h"
 #include "game/perf.h"
 #include "game/session.h"
 #include "game/simple_physics.h"
@@ -32,6 +34,7 @@ namespace game {
 namespace {
 
 // Script-visible CAttackInfo fields (DE_COMF2ManagerFactory::Init member registrations).
+constexpr uint32_t kAttackOwner = 0x14;
 constexpr uint32_t kReactionType = 0x44, kEffectType = 0x48, kAttackType = 0x4c, kUser = 0x54;
 constexpr uint32_t kBlockPenetration = 0x58, kDamage = 0x5c, kStunDamage = 0x60, kEnergyDamage = 0x64;
 constexpr uint32_t kRecoveryTime = 0x68, kDiminishDamage = 0x6c, kRetainDamage = 0x70, kMomentumAdjust = 0x74;
@@ -189,6 +192,9 @@ void run_tester(World &w, Tester &t) {
 // and (unless m_MaxNumberOfHits allows more) one hit per attack name until the victim resets
 // its hit list.
 bool add_potential_victim(World &w, uint32_t info, AttackState &a, GameObject *victim) {
+	// A recorded fighter receives its hit states from the replay. A
+	// re-simulated projectile must not apply another live contact.
+	if (victim->fighter && replay_owns_contacts(w, victim)) return false;
 	for (auto &h : combat(w).hits) {
 		if (h.id == a.id && h.owner == a.owner && h.victim == victim) {
 			return false;
@@ -506,7 +512,7 @@ GameObject *World::best_melee_target(GameObject &o) {
 }
 
 // DE_COMF2Fighter::Guide (OMF 0x35029010), ground and air cases: within 200 units of a target
-// in front, slide towards it (unless closer than 11.75) and turn towards it by up to f degrees,
+// in front, slide towards it (unless closer than 15) and turn towards it by up to f degrees,
 // f = frontness x (1 - distance / 100 on the ground, / 200 in the air) x power.
 void World::guide(GameObject &o) {
 	if (!o.guide_mode) return;
@@ -522,7 +528,7 @@ void World::guide(GameObject &o) {
 	auto l = t.inverse_rotate({tp[0] - t.t[0], tp[1] - t.t[1], tp[2] - t.t[2]});
 	float dist = length(l);
 	if (dist > 200 || dist < 1e-4f) return;
-	std::array<float, 3> step = dist <= 11.75f ? std::array<float, 3>{0, 0, 0} : l;
+	std::array<float, 3> step = dist <= 15.0f ? std::array<float, 3>{0, 0, 0} : l;
 	std::array<float, 3> n{l[0] / dist, l[1] / dist, l[2] / dist};
 	if (n[2] < 0) return;
 	float f;
@@ -530,9 +536,30 @@ void World::guide(GameObject &o) {
 		f = n[2] * (1 - dist / 200) * o.guide_power;
 		float k = f * 0.7f;
 		step = {step[0] * k, step[1] * k * 1.3f, step[2] * k};
+		// In 2.172 Guide (0x10729a60), air guidance also changes momentum, even
+		// when the mode only turns the fighter. Upward guidance replaces the
+		// blend factor with the lift that was just applied.
+		if (step[1] > 0) {
+			k = step[1] * 0.09f;
+			auto lift = t.rotate({0, k, 0});
+			for (size_t i = 0; i < 3; ++i) o.momentum[i] += lift[i];
+		}
+		if (target->fighter) {
+			const float blend = 1.5f * k;
+			for (size_t i = 0; i < 3; ++i) {
+				// CActor::Momentum is per scene millisecond; the receiver is per tick.
+				o.momentum[i] += blend * (target->momentum[i] / 16.0f - o.momentum[i]);
+			}
+			if (!target->on_floor && n[1] > 0) {
+				o.gravity = 0.2f;
+				o.gravity_recover = 0.1f;
+				if (o.momentum[1] < 0)
+					o.momentum[1] *= std::max(0.0f, 1.0f + o.momentum[1] * f * 0.02f);
+			}
+		}
 	} else {
 		f = n[2] * (1 - dist / 100) * o.guide_power;
-		float k = f * 0.75f;
+		float k = f * 0.5f;
 		step = {step[0] * k, step[1] * k, step[2] * k};
 	}
 	if (move) {
@@ -549,6 +576,20 @@ void World::guide(GameObject &o) {
 	}
 }
 
+SoundContact describe_sound_attack(World &w,uint32_t key) {
+	if (!w.combat || !key) return {};
+	auto &attacks=static_cast<CombatState*>(w.combat.get())->attacks;
+	auto it=attacks.find(key);
+	if (it==attacks.end() || !it->second.owner || !it->second.id) return {};
+	const auto owner=contact_actor(it->second.owner);
+	if (!owner) return {};
+	return {key,it->second.id,owner,0,0};
+}
+
+bool blocks_sound_contact(World &w,uint32_t key) {
+	return (w.memory().get<uint8_t>(key+kFlags)&1)!=0;
+}
+
 void register_combat_natives(World &w) {
 	auto reg = [&](const std::string &key, Native fn) { w.register_native(key, std::move(fn)); };
 	auto info_of = [](const NativeContext &c) { return c.self_handle(); };
@@ -556,11 +597,17 @@ void register_combat_natives(World &w) {
 
 	// --- CAttackInfo ------------------------------------------------------------------------------
 	reg("CObject::CAttackInfo::SetOwner(class CActor)", [=](const NativeContext &c) {
-		combat(c.world).attacks[info_of(c)].owner = c.arg_object(0);
+		const uint32_t a = info_of(c);
+		if (!a) return;
+		auto *owner = c.arg_object(0);
+		combat(c.world).attacks[a].owner = owner;
+		// The VM copies attack arguments by value. Keep the reference in the instance
+		// so a victim's get-hit state can read the real attacker from its copy.
+		c.mem().set<uint32_t>(a + kAttackOwner, owner ? owner->handle : 0);
 	});
 	reg("CObject::CAttackInfo::class CActor Owner()", [=](const NativeContext &c) {
-		auto it = combat(c.world).attacks.find(info_of(c));
-		c.ret_object(it == combat(c.world).attacks.end() ? nullptr : it->second.owner);
+		const uint32_t a = info_of(c);
+		c.ret_object(a ? c.world.object(c.mem().get<uint32_t>(a + kAttackOwner)) : nullptr);
 	});
 	// DE_CAttackInfo::Prepare (0x35016a80): new attack id; name from the preparing method.
 	auto prepare = [=](const NativeContext &c, uint32_t arg) {
@@ -570,6 +617,7 @@ void register_combat_natives(World &w) {
 		c.mem().set<float>(a + kGuideToLastHit, 1.0f);
 		c.mem().set<uint8_t>(a + kFlags, 0);
 		c.mem().set<int32_t>(a + kMaxNumberOfHits, 0);
+		if (c.world.sound_contacts.enabled()) c.world.sound_contacts.invalidate(a);
 		st.id = combat(c.world).next_attack_id++;
 		auto *m = c.ex.current_method();
 		st.name = std::to_string(m ? m->index : 0) + std::to_string(st.owner ? st.owner->handle : 0) +
@@ -729,11 +777,11 @@ void register_combat_natives(World &w) {
 		uint32_t a = info_of(c);
 		c.ret_bool(net_role(c.world) != NetRole::None && a && (c.world.memory().get<uint32_t>(a + kAttackType) & kTypeNoReplicate));
 	});
-	// IsPopupCaller: reaction 100/101, or a reel direction rising more than 0.04.
+	// IsPopupCaller (OMF 0x10712da0): reaction 100/101, or transferred momentum Y above 0.01.
 	reg("CObject::CAttackInfo::bool IsPopup()", [=](const NativeContext &c) {
 		uint32_t a = info_of(c);
 		uint32_t r = c.mem().get<uint32_t>(a + kReactionType);
-		c.ret_bool(r == 0x65 || r == 100 || c.mem().get<float>(a + kReelDirection + 4) > 0.04f);
+		c.ret_bool(r == 0x65 || r == 100 || c.mem().get<float>(a + kTransferedMomentum + 4) > 0.01);
 	});
 	// AddAttackType*Caller / IsAttackType*Caller (OMF 0x10713240..0x107133d0): bits of +0x4c;
 	// ClearAttackTypeCaller zeroes it. Light has only IsAttackTypeLight (0x107132f0).
@@ -1474,6 +1522,58 @@ void register_combat_natives(World &w) {
 		for (uint32_t off : {kEffectType, kReactionType, kAttackType}) c.mem().set<uint32_t>(a + off, squeezed());
 		for (uint32_t off : {kConnectPoint, kEffectDirection, kEffectDirection2}) take(c.mem().ptr(a + off, 12), 12);
 		take(c.mem().ptr(a + kFlags, 1), 1);
+	});
+	// The reference overload carries the effect in actor-relative coordinates.
+	// Enable it for local tapes while leaving the live and network effect paths alone.
+	auto hit_packet_args = [=](const NativeContext &c, hit_effect_packet::Point &origin) {
+		const auto info = info_of(c);
+		const auto data = c.arg<uint32_t>(0);
+		if (!info || !data) return false;
+		const auto cls = c.world.instance_class(data);
+		if (cls != "CData" && cls != "CObject::CData") return false;
+		if (const auto *reference = c.arg_object(1)) {
+			if (!reference->is("Actor")) return false;
+			origin = reference->world().t;
+		} else if (c.arg<uint32_t>(1)) {
+			return false;
+		}
+		return true;
+	};
+	reg("CObject::CAttackInfo::PackForGetHitEffect(class CData,class CActor)", [=](const NativeContext &c) {
+		if (net_role(c.world) != NetRole::None || !replay_session(c.world) || replaying(c.world)) return;
+		hit_effect_packet::Point origin{};
+		if (!hit_packet_args(c, origin)) return;
+		const auto a = info_of(c);
+		auto &mem = c.mem();
+		const hit_effect_packet::Effect effect{
+			mem.get<float>(a + kDamage), mem.get<float>(a + kGuideToLastHit),
+			mem.get<uint32_t>(a + kEffectType), mem.get<uint32_t>(a + kReactionType),
+			mem.get<uint32_t>(a + kAttackType), vec_at(c, a + kConnectPoint),
+			vec_at(c, a + kEffectDirection), vec_at(c, a + kEffectDirection2), mem.get<uint8_t>(a + kFlags)
+		};
+		if (auto bytes = hit_effect_packet::encode(effect, origin))
+			cdata_bytes(c.world, c.arg<uint32_t>(0)) = std::move(*bytes);
+	});
+	reg("CObject::CAttackInfo::UnpackForGetHitEffect(class CData,class CActor)", [=](const NativeContext &c) {
+		if (net_role(c.world) != NetRole::None || !replaying(c.world) || !c.world.combat) return;
+		hit_effect_packet::Point origin{};
+		if (!hit_packet_args(c, origin)) return;
+		const auto &data = static_cast<CombatState *>(c.world.combat.get())->cdata;
+		const auto entry = data.find(c.arg<uint32_t>(0));
+		if (entry == data.end()) return;
+		const auto effect = hit_effect_packet::decode(entry->second, origin);
+		if (!effect) return;
+		const auto a = info_of(c);
+		auto &mem = c.mem();
+		mem.set<float>(a + kDamage, effect->damage);
+		mem.set<float>(a + kGuideToLastHit, effect->guide);
+		mem.set<uint32_t>(a + kEffectType, effect->effect);
+		mem.set<uint32_t>(a + kReactionType, effect->reaction);
+		mem.set<uint32_t>(a + kAttackType, effect->type);
+		memcpy(mem.ptr(a + kConnectPoint, 12), effect->point.data(), 12);
+		memcpy(mem.ptr(a + kEffectDirection, 12), effect->direction.data(), 12);
+		memcpy(mem.ptr(a + kEffectDirection2, 12), effect->direction2.data(), 12);
+		mem.set<uint8_t>(a + kFlags, effect->flags);
 	});
 	// RegisterStandardComboAttackCaller (0x35022880): GuideToLastActorHit(frames, power)
 	// and RegisterStandardState (which only concerns replication here).

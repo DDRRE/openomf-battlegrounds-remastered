@@ -14,11 +14,17 @@
 
 #include "de/anim.h"
 #include "game/runtime.h"
+#include "de/scene.h"
+#ifndef OPENBG_HOST_ONLY
 #include "glow.h"
+#include "fight_look.h"
+#include "practice_orbit.h"
+#include "projected_markers.h"
 #include "overlay.h"
 #include "particles_gl.h"
 #include "render.h"
 #include "shadows.h"
+#endif
 
 namespace app {
 
@@ -30,7 +36,9 @@ struct Fighter {
 	game::Brain *brain = nullptr;
 	de::AnimBank bank;
 	std::map<std::string, game::InputSequence> inputs;  // the fighter's own move sequences
+#ifndef OPENBG_HOST_ONLY
 	render::FighterRenderer renderer;
+#endif
 	bool renderer_loaded = false;
 	std::string last_state;
 	game::Brain *stats = nullptr;  // PFighterStats
@@ -87,12 +95,20 @@ public:
 	std::function<void(int dw, int dh, float *proj, float *view, float *eye)> camera_override;
 	std::array<float, 16> drawn_vp{};  // the last draw's view-projection
 
+#ifndef OPENBG_HOST_ONLY
+	// The front end can keep a spawned fighter behind its menu panels.
+	bool gameplay_view = true;
+	bool loading_gutters = false;
+	FighterLook glance;
+	PracticeOrbit orbit;
+	render::ProjectedMarkers markers;
 	render::ArenaRenderer arena_r;
 	render::OverlayRenderer overlay;
 	render::ParticleRenderer particles_r;
 	render::ShadowRenderer shadows_r;
 	render::GlowRenderer glow_r;
 	render::ActorMeshRenderer actors_r;
+#endif
 
 private:
 	game::GameObject *scene_camera() const;
@@ -100,8 +116,10 @@ private:
 	void load_renderers();
 	std::string find_arena(int *environment = nullptr) const;
 	bool shown(const game::GameObject *o) const;
+#ifndef OPENBG_HOST_ONLY
 	std::function<std::optional<render::ActorMeshRenderer::LayerImage>(const de::ObjectRef &, const de::ObjectRef &, const de::ObjectRef &)>
 	images_of(const game::GameObject *o);
+#endif
 
 	std::string arena;
 	int arena_environment = -1;

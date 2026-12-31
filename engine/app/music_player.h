@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdint>
+#include <array>
 #include <map>
 #include <mutex>
 #include <string>
@@ -35,7 +36,9 @@ public:
 	void update(game::World &world);
 	void set_volume(float global);
 	// Audio thread: add the music to `frames` interleaved stereo samples.
-	void mix(float *out, int frames);
+	// Return true only on a hard transport boundary, never on a queued continuation.
+	bool mix(float *out, int frames);
+	std::string trace_transport();
 
 private:
 	float volume_ = -1;
@@ -55,8 +58,19 @@ private:
 	std::map<const game::GameObject *, std::string> container_band_;
 	std::map<std::string, DmBand *> bands_;
 	std::map<DmSegment *, DmBand *> segment_band_;
+	std::map<const DmSegment *, std::string> segment_names_;
 	DmBand *last_band_ = nullptr;
 	void play(DmSegment *seg);
+	enum class TraceAction { Request, Queue, Start, Stop, Switch, End };
+	struct TraceEvent {
+		TraceAction action;
+		const DmSegment *segment;
+		uint64_t sample;
+	};
+	void trace(TraceAction,const DmSegment *,uint64_t offset=0) noexcept;
+	std::array<TraceEvent,16> transport_trace_{};
+	uint64_t trace_at_=0, rendered_=0;
+	bool tracing_=false;
 
 	// Main thread state.
 	uint32_t serial_ = 0;

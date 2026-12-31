@@ -16,7 +16,7 @@
 #include "game/netplay.h"
 #include "game/particles.h"
 #include "game/runtime.h"
-#include "game/session.h"
+#include "game/practice_travel.h"
 
 namespace game {
 
@@ -133,8 +133,24 @@ void register_core_natives(World &w) {
 		int32_t i = c.arg<int32_t>(0);
 		c.ret_object(o && i >= 0 && size_t(i) < o->children.size() ? o->children[size_t(i)] : nullptr);
 	});
-	reg("CObject::class CObject FindChildByName(string)",
-	    [](const NativeContext &c) { c.ret_object(find_child(c.self(), c.arg_string(0))); });
+	reg("CObject::class CObject FindChildByName(string)", [](const NativeContext &c) {
+		auto *owner=c.self();
+		const auto name=c.arg_string(0);
+		auto *child=find_child(owner,name);
+		if (!child && owner && owner->file && owner->shape!=GameObject::Shape::None) {
+			// A scene affector's material properties are its attached objects
+			// in Core. The host keeps the per-affector copies in ForceSystem.
+			// Return the same copy that will receive the material's force.
+			for (const auto &ref : c.world.actor_properties({owner->file,owner->index})) {
+				if (!ref || ref.info().name!=name || ref.info().class_path.rfind("UniqueActorProperty\\Material",0)!=0) continue;
+				for (auto *material : c.world.forces->materials_of(*owner)) {
+					if (material->file==ref.file && material->index==ref.index) { child=material; break; }
+				}
+				if (child) break;
+			}
+		}
+		c.ret_object(child);
+	});
 	reg("CObject::class CObject FindDescendantByName(string)",
 	    [](const NativeContext &c) { c.ret_object(find_descendant(c.self(), c.arg_string(0))); });
 	reg("CObject::class CObject Descendant(int)",
@@ -930,16 +946,24 @@ void register_core_natives(World &w) {
 	// steered onto that direction, then each local axis eases towards its target by a step of
 	// traction x |target| x (0.1 x normalised share, or 0.04 when the share is under 0.4). A
 	// second propel before the next floor tick (+0x184 still set) only eases the axes.
-	auto propel = [=](World &w, GameObject &o, float forward, float left) {
+	auto propel = [=](World &w, GameObject &o, float forward, float left, float brake=0.f) {
 		auto m = o.local.inverse_rotate(o.momentum);
 		float ax = std::fabs(left), az = std::fabs(forward), len = std::sqrt(ax * ax + az * az);
 		float nx = len > 0 ? ax / len : 0, nz = len > 0 ? az / len : 0;
 		float tr = o.traction;
 		float step_x = (nx >= 0.4f ? nx * tr * 0.1f : tr * 0.04f) * ax;
 		float step_z = (nz >= 0.4f ? nz * tr * 0.1f : tr * 0.04f) * az;
+		// Only the opt-in analog exercise supplies a braking floor. Near
+		// neutral, the normal acceleration step scales to almost zero
+		// while the full-speed friction bypass is still active.
+		auto ease=[&](float current,float target,float step) {
+			if (brake>0 && std::fabs(current)>std::fabs(target))
+				step=std::max(step,tr*brake);
+			return approach(current,target,step);
+		};
 		if (o.skip_friction) {
-			m[0] = approach(m[0], left, step_x);
-			m[2] = approach(m[2], forward, step_z);
+			m[0] = ease(m[0], left, step_x);
+			m[2] = ease(m[2], forward, step_z);
 		} else {
 			auto surface = o.local.inverse_rotate(o.surface_momentum);
 			for (int k = 0; k < 3; ++k) m[size_t(k)] -= surface[size_t(k)];
@@ -958,8 +982,8 @@ void register_core_natives(World &w) {
 			for (int k = 0; k < 3; ++k) {
 				m[size_t(k)] -= (u[size_t(k)] - d[size_t(k)]) * steer;
 			}
-			m[0] = approach(m[0], left, step_x);
-			m[2] = approach(m[2], forward, step_z);
+			m[0] = ease(m[0], left, step_x);
+			m[2] = ease(m[2], forward, step_z);
 			for (int k = 0; k < 3; ++k) m[size_t(k)] += surface[size_t(k)];
 			o.skip_friction = true;
 		}
@@ -969,6 +993,23 @@ void register_core_natives(World &w) {
 	// TurnLeft's angle (both 1 by default; speed pickups and time effects change them).
 	reg("COMF2Fighter::SetMovementSpeedMultiplier(float)", [](const NativeContext &c) { if (auto *o = c.self()) o->move_multiplier = c.arg<float>(0); });
 	reg("COMF2Fighter::SetTurnSpeedMultiplier(float)", [](const NativeContext &c) { if (auto *o = c.self()) o->turn_multiplier = c.arg<float>(0); });
+	// The optional solo exercise changes only the vector passed to the
+	// original ground propulsion. Script input history, strikes, airborne
+	// movement, contact handling and the computer's calls stay untouched.
+	auto practice = [=](World &w, GameObject &o, int action, float speed) {
+		auto &request=w.practice_travel;
+		if (!request.actor || request.actor!=o.handle || !o.user_controlled || o.autoplayed || !o.spawned) return false;
+		if (!is_solo_practice(w)) return false;
+		const float r=request.forward*request.forward+request.left*request.left;
+		if (!(r>0 && r<=1.00001f && speed>=0 && std::isfinite(speed))) return false;
+		o.turn_rate=0;
+		o.forward_speed=speed*request.forward;
+		const float v=speed*o.move_multiplier;
+		propel(w,o,v*request.forward,v*request.left,r<.25f ? std::fabs(v)*.05f : 0.f);
+		request.last_action=action;
+		++request.applied;
+		return true;
+	};
 	// RunStandard(action, factor) (0x35028330): 11 runs straight, 12 / 13 run turning left / right
 	// (the turn easing towards factor x the maximum); then TurnLeft and Propel like WalkStandard.
 	reg("COMF2Fighter::RunStandard(byte,float)", [=](const NativeContext &c) {
@@ -977,7 +1018,9 @@ void register_core_natives(World &w) {
 		const FighterStats &s = o->stats;
 		float &turn = o->turn_rate, &speed = o->forward_speed;
 		float k = c.arg<float>(1);
-		switch (c.arg<uint8_t>(0)) {
+		const int action=c.arg<uint8_t>(0);
+		if (action>=11 && action<=13 && practice(c.world,*o,action,k*s.run)) return;
+		switch (action) {
 		case 11: speed = k * s.run; turn = 0; break;
 		case 12: speed = k * s.run_turning; turn = approach(std::max(turn, 0.0f), k * s.run_turn_max, s.run_turn_step); break;
 		case 13: speed = k * s.run_turning; turn = approach(std::min(turn, 0.0f), -k * s.run_turn_max, s.run_turn_step); break;
@@ -993,7 +1036,10 @@ void register_core_natives(World &w) {
 		}
 		const FighterStats &s = o->stats;
 		float &turn = o->turn_rate, &speed = o->forward_speed;
-		switch (c.arg<uint8_t>(0)) {
+		const int action=c.arg<uint8_t>(0);
+		if (((action>=1 && action<=5) || (action>=8 && action<=10)) &&
+		    practice(c.world,*o,action,s.walk)) return;
+		switch (action) {
 		case 1: speed = s.walk; turn = 0; break;
 		case 2: speed = s.walk_turning; turn = approach(std::max(turn, 0.0f), s.walk_turn_max, s.walk_turn_step); break;
 		case 3: speed = s.walk_turning; turn = approach(std::min(turn, 0.0f), -s.walk_turn_max, s.walk_turn_step); break;
@@ -1089,8 +1135,6 @@ void register_core_natives(World &w) {
 	reg("COMF2Fighter::JumpStandard(byte)", [=](const NativeContext &c) { jump_standard(c, true, true); });
 	reg("COMF2Fighter::FallStandard(byte)", [=](const NativeContext &c) { jump_standard(c, true, true); });
 	reg("COMF2Fighter::FallFromLaunchStandard(byte)", [=](const NativeContext &c) { jump_standard(c, false, false); });
-	reg("CJoystickInputManager::bool IsOrientationLeft()", [](const NativeContext &c) { c.ret_bool(c.input().left); });
-	reg("CJoystickInputManager::bool IsOrientationRight()", [](const NativeContext &c) { c.ret_bool(c.input().right); });
 	// SmoothStopToStopCaller (Core 0x70045d30): two quadratic halves meeting at 0.5.
 	auto stop_to_stop = [](float x) {
 		if (x < 0.5f) return (x + x) * (x + x) * 0.5f;
@@ -1196,6 +1240,9 @@ void register_core_natives(World &w) {
 	for (auto [k, what] : lasts) {
 		reg(k, [what](const NativeContext &c) { register_last_state(c.world, c.self(), what); });
 	}
+	// 2.151/2.172 set a server-side state-manager latch, cleared on state insertion.
+	// The shipped arbitration checks the saved state's own NoInterrupt bit, not this latch.
+	stub("CCreature::PendingUninterruptibleState()");
 	for (const char *k : {"COMF2Fighter::ResetCurrentHitList()", "CScene::PreCacheObject(class CObject)"}) {
 		stub(k);
 	}

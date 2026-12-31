@@ -1,6 +1,8 @@
 #include "overlay.h"
+#include "projected_markers.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <vector>
 
@@ -261,7 +263,7 @@ void OverlayRenderer::draw_world(const game::World &world, const float *vp) {
 	glDepthMask(GL_TRUE);
 }
 
-void OverlayRenderer::draw(const game::World &world, int width, int height) {
+void OverlayRenderer::draw(const game::World &world, int width, int height, const ProjectedMarkers *markers) {
 	if (!prog_) return;
 	aspect_ = float(width) / float(std::max(1, height));
 	glDisable(GL_DEPTH_TEST);
@@ -285,7 +287,13 @@ void OverlayRenderer::draw(const game::World &world, int width, int height) {
 	auto mode = [&](int m) { glUniform1i(glGetUniformLocation(prog_, "mode"), m); };
 	const bool wide = int64_t(width) * 3 > int64_t(height) * 4;
 	wide_k_ = wide ? 4.0f * float(height) / (3.0f * float(width)) : 1.0f;
+	game::World::Primitive moved;
 	for (auto *t : order) {
+		if (markers && t->follows_view) {
+			moved=*t;
+			if (!markers->place(moved,wide_k_,order)) continue;
+			t=&moved;
+		}
 		wide_ = wide && !game::World::full_width(*t);
 		wide_anchor_ = wide_ ? game::World::screen_anchor(*t) : 0.0f;
 		if (t->modulate) glBlendFunc(GL_DST_COLOR, GL_ZERO);
@@ -472,6 +480,21 @@ void OverlayRenderer::quad4(const float *xy, const float *rgba, int width, int h
 	glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STREAM_DRAW);
 	glDrawArrays(GL_TRIANGLES, 0, 6);
 	end_screen();
+}
+
+void OverlayRenderer::loading_gutters(int width, int height) {
+	const int centre=int(std::lround(double(height)*4/3));
+	if (centre>=width) return;
+	const int edge=(width-centre)/2;
+	const float left=float(edge)/width, right=float(edge+centre)/width;
+	const float blue[8]={0,0,left,0,left,1,0,1};
+	const float red[8]={right,0,1,0,1,1,right,1};
+	const float blue_tint[16]={.10f,.20f,.40f,1, .027f,.05f,.11f,1,
+	                           .01f,.022f,.05f,1, .025f,.064f,.15f,1};
+	const float red_tint[16]={.12f,.037f,.047f,1, .39f,.115f,.12f,1,
+	                          .145f,.035f,.06f,1, .042f,.014f,.024f,1};
+	quad4(blue,blue_tint,width,height);
+	quad4(red,red_tint,width,height);
 }
 
 }  // namespace render

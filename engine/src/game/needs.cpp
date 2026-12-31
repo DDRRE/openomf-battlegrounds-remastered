@@ -213,27 +213,49 @@ struct NeedSystem {
 		return k;
 	}
 
+	// 2.172 Creature 0x10213ed0 delegates PowerupDesire to OMF 0x1072cad0.
+	// It scores the named actor's own Need; it does not search the known
+	// needs or apply the engine's separate AI acquisition policy.
+	float powerup_desire(GameObject *fighter, GameObject *candidate) {
+		if (!fighter || !fighter->fighter || !candidate) return 0;
+		for (auto &ref : w.properties_of(*candidate)) {
+			if (!ref || !ref.info().class_path.starts_with("UniqueActorProperty\\Need")) continue;
+			if (auto *object = w.referent(candidate, ref))
+				return score_powerup({object, candidate, weights_for(object)}, fighter, 5.f, float(w.system_ms())).second;
+		}
+		for (auto *object : candidate->components) {
+			if (object->is("UniqueActorProperty\\Need"))
+				return score_powerup({object, candidate, weights_for(object)}, fighter, 5.f, float(w.system_ms())).second;
+		}
+		return 0;
+	}
+
+	std::pair<GameObject *, float> score_powerup(const Need &need, GameObject *fighter, float distance_bias, float now) {
+		float d = desire(need, 2, fighter);
+		GameObject *a = need.holder;
+		if (a->shape != GameObject::Shape::None) {
+			if (GameObject *owner = w.affector_owner(a); owner && owner != a && !owner->fighter) a = owner;
+		}
+		if (top_of(a) == fighter) d = 0;
+		const Pilot *pilot = pilot_of(fighter);
+		float hand = pilot ? pilot->stat(0x5a8, now) : 1;
+		if (carryable(w, a, "BCarryableRight")) d = fighter->carry[1] ? 0 : d * hand;
+		if (carryable(w, a, "BCarryableLeft")) d = fighter->carry[0] ? 0 : d * hand;
+		if (d > 0) {
+			float f = (dist(fighter->world().t, a->world().t) + distance_bias) / 50;
+			f = 1 / (f * f);
+			if (f > 1) d *= f;
+		}
+		return {a, d};
+	}
+
 	GameObject *find_powerup(GameObject *fighter, float &threshold) {
 		Known &k = update(fighter);
 		GameObject *best = nullptr;
 		float best_desire = 0;
-		float now = float(w.system_ms());
+		const float now = float(w.system_ms());
 		for (auto it = k.needs.rbegin(); it != k.needs.rend(); ++it) {
-			float d = desire(*it, 2, fighter);
-			GameObject *a = it->holder;
-			if (a->shape != GameObject::Shape::None) {
-				if (GameObject *owner = w.affector_owner(a); owner && owner != a && !owner->fighter) a = owner;
-			}
-			if (top_of(a) == fighter) d = 0;
-			const Pilot *pilot = pilot_of(fighter);
-			float hand = pilot ? pilot->stat(0x5a8, now) : 1;
-			if (carryable(w, a, "BCarryableRight")) d = fighter->carry[1] ? 0 : d * hand;
-			if (carryable(w, a, "BCarryableLeft")) d = fighter->carry[0] ? 0 : d * hand;
-			if (d > 0) {
-				float f = (dist(fighter->world().t, a->world().t) + 6.5f) / 50;
-				f = 1 / (f * f);
-				if (f > 1) d *= f;
-			}
+			auto [a, d] = score_powerup(*it, fighter, 6.5f, now);
 			if (best_desire < d) best_desire = d, best = a;
 		}
 		if (best_desire <= threshold + threshold) {
@@ -272,6 +294,9 @@ void register_need_natives(World &w) {
 		GameObject *p = o && o->fighter && !sys->in_close_fight(*o) ? sys->find_powerup(o, t) : nullptr;
 		if (debug && o) fprintf(stderr, "[needs %u] %s FindPowerupToAquire -> %s (%.3f)\n", c.world.frame(), o->name.c_str(), p ? p->name.c_str() : "-", t);
 		c.ret_object(p);
+	});
+	reg("CCreature::float PowerupDesire(class CActor)", [sys](const NativeContext &c) {
+		c.ret_f32(sys->powerup_desire(c.self(), c.arg_object(0)));
 	});
 	reg("CCreature::float PowerupLikelihood()", [sys](const NativeContext &c) {
 		GameObject *o = c.self();

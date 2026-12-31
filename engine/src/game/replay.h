@@ -14,6 +14,10 @@
 
 #include "de/scene.h"
 
+namespace vm {
+struct CompiledMethod;
+}
+
 namespace game {
 
 class World;
@@ -44,6 +48,7 @@ struct SessionRecord {
 	std::string player, server;  // +0x7c, +0x84
 	bool recording = false;    // +0x68
 	bool online = false;       // made by a network session's server
+	bool slot_scoped = false;  // OpenBG recordings with explicit fighter-slot keys
 	std::vector<std::unique_ptr<StateRecord>> managers;  // +0x4c
 	// Its .DEObjects file: the path, the agent (master entry) and the record's own GUID.
 	std::string path, agent;
@@ -91,6 +96,7 @@ void set_instance_number(World &w, GameObject &o, int32_t n);
 void append_creature_id(World &w, GameObject &o, GameObject &other);
 // DE_CStateManager +0x78: driven by a record (IsSimulating / IsStateAlterable false).
 bool replay_driven(World &w, const GameObject *o);
+bool replay_owns_contacts(World &w, const GameObject *fighter);
 // DE_CCreature::Tick at its start: true when the creature skips its physics and brain this tick
 // (held since a replay's clock went back, or re-taking a state of this tick).
 bool creature_state_tick(World &w, GameObject &o);
@@ -102,7 +108,7 @@ bool net_awaiting_first_state(World &w, const GameObject &o);
 void creature_state_tick_end(World &w, GameObject &o);
 // DE_CActor::CanStateInterrupt (vtable +0x138 in 2.123): may a lagged state in `next` replace a
 // newer no-interrupt one in `current` (network play only; replays never ask).
-bool can_state_interrupt(const GameObject &actor, const std::string &current, const std::string &next);
+bool can_state_interrupt(const GameObject &actor, const vm::CompiledMethod &current, const vm::CompiledMethod &next);
 // DE_CCreature::ObjPrepare: a creature with no tick rate joins the scene's delta-tick list when
 // its +0x1e0 is set (none in the shipped data).
 bool creature_delta_ticked(const GameObject &o);

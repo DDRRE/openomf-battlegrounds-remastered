@@ -25,6 +25,8 @@ public:
 	// A C++ receiver (an engine factory's ProcessEvent), called with the down/up flag.
 	void attach(const std::string &name, std::function<void(bool up)> handler);
 	void set_focus(const std::string &name, GameObject *control);
+	// Route a discrete UI action without synthesising a keyboard event.
+	void press(const std::string &name) { pulse(find(name), false); }
 
 	// TestKeyboardEvent (0x70020020): a Win32 virtual key going down (or repeating) or up.
 	void key(int vk, bool down, bool shift, bool ctrl);

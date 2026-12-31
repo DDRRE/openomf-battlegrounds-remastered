@@ -59,6 +59,7 @@ public:
 	}
 	void text(const std::string &t, float x, float top, float px, Rgba c, bool centred = false);
 	void image(const de::ObjectRef &img, float x0, float y0, float x1, float y1, Rgba tint);
+	void texture(uint32_t handle, float x0, float y0, float x1, float y1);
 	void push_clip(float x0, float y0, float x1, float y1);
 	void pop_clip();
 
@@ -167,6 +168,7 @@ public:
 	std::function<void(float, float, bool)> on_up;
 	std::function<void(float, float)> on_move, on_drag;
 	std::function<void()> on_leave;
+	bool controller_action = false, controller_selected = false;
 	void paint_self(Painter &p) override {
 		if (on_paint) on_paint(p);
 	}
@@ -372,6 +374,11 @@ public:
 	bool focusable() const override { return true; }
 	bool key(int sym) override;
 	bool wheel(int dy) override { return viewer->wheel(dy); }
+	bool key_selection(int sym, bool notify, bool skip_locked = true);
+	bool controller_checks_only = false;
+	bool controller_rows() const;
+	bool controller_row(float &top, float &bottom) const;
+	bool controller_branch(int dx);
 
 private:
 	float title_h() const { return title.empty() ? 0 : row_h(); }
@@ -421,8 +428,8 @@ public:
 		if (bound && !dragging_) value = *bound;
 	}
 
-private:
 	float grab_x() const;
+private:
 	bool dragging_ = false;
 };
 
@@ -459,6 +466,7 @@ public:
 	Ctl *body;
 	std::function<void()> on_close;  // the close box, Esc
 	std::function<bool(int)> on_key;
+	bool directional = false;  // dialog consumes controller directions and confirm/cancel
 	float moved_x = 0, moved_y = 0;  // dragged by the title bar, pixels
 	void close();
 	bool key(int sym) override;
@@ -491,7 +499,14 @@ public:
 	Dialog *open_dialog(const std::string &title, float w, float h);
 	void close(Ctl *dialog_or_popup);
 	void open_popup(std::unique_ptr<Ctl> popup);
+	bool popup_open() const { return popup_ != nullptr; }
+	bool controller_popup_key(int sym);
+	std::vector<Ctl *> controller_targets();
 	bool modal() const { return !dialogs_.empty(); }
+	bool directional_dialog() const {
+		auto *d = modal() ? dynamic_cast<Dialog *>(dialogs_.back().get()) : nullptr;
+		return d && d->directional;
+	}
 
 	void clear();
 	void trash(std::unique_ptr<Ctl> c);

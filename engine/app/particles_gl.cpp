@@ -1,4 +1,5 @@
 #include "particles_gl.h"
+#include "relit.h"
 
 #include <algorithm>
 #include <cmath>
@@ -26,12 +27,42 @@ in vec2 v_uv;
 in vec4 v_rgba;
 uniform sampler2D tex;
 uniform int additive;
-out vec4 frag;
+uniform int pyros_fireball;
+layout(location=0) out vec4 frag;
+layout(location=2) out vec4 emission;
+layout(location=3) out vec4 focusMask;
+)"
+#include "pyros_fire_colour.inc"
+R"(
 void main() {
 	vec4 t = texture(tex, v_uv);
 	// Additive quads are premultiplied: the texture's alpha scales the colour it adds.
-	frag = additive == 1 ? vec4(t.rgb * t.a * v_rgba.rgb * v_rgba.a, 1.0) : t * v_rgba;
+	frag = additive != 0 ? vec4(t.rgb * t.a * v_rgba.rgb * v_rgba.a, 1.0) : t * v_rgba;
+	if (pyros_fire_colour>0.) frag.rgb=gradePyrosParticles(frag.rgb,pyros_fireball!=0);
+	// Carry only this visible additive contribution. Transparent mesh
+	// materials and ordinary sprites do not mark the scene.
+	if (additive == 2) frag.a = max(frag.r,max(frag.g,frag.b));
+	// Alpha-blended smoke also attenuates particles that were drawn
+	// earlier. Its blend factor must follow the original sprite.
+	emission=additive==2 ? frag : vec4(0,0,0,frag.a);
+	// Protect bright cores from depth of field without letting the faint
+	// edge of a particle rectangle abruptly sharpen all scenery behind it.
+	// Additive particles leave the facade classification in G alone.
+	float covered = additive != 0 ? smoothstep(.015,.35,max(frag.r,max(frag.g,frag.b)))
+	                              : smoothstep(.02,.95,frag.a);
+	focusMask = additive != 0 ? vec4(covered,0,0,0) : vec4(1,0,0,covered);
 })";
+
+enum PyrosFire { NoPyrosFire, PyrosJet, PyrosFireball };
+PyrosFire pyros_fire(const de::ParticleRendererDef &renderer) {
+	if (!renderer.object || renderer.object.file->master().name != "Pyros") return NoPyrosFire;
+	const auto &name = renderer.object.info().name;
+	if (name == "ProjectileParticleRenderer" || name == "FieryHaze" || name == "OuterRing" ||
+	    name == "OuterRing2") return PyrosFireball;
+	if (name == "FireSpray" || name == "FireStream" || name == "HandEmissionParticleRenderer" ||
+	    name == "LegThrusterFlameEffect") return PyrosJet;
+	return NoPyrosFire;
+}
 
 using Vec = std::array<float, 3>;
 Vec add(const Vec &a, const Vec &b) { return {a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
@@ -119,6 +150,7 @@ void ParticleRenderer::ring(const game::ParticleInstance &in, const std::array<f
 	Batch &b = batches[{image(d.image), additive}];
 	b.tex = image(d.image);
 	b.additive = additive;
+	b.radial = relit::full_arena_detail();
 	constexpr int kSegments = 20;
 	auto neg = [](const Vec &v) { return Vec{-v[0], -v[1], -v[2]}; };
 	for (const game::Particle &p : in.drawn()) {
@@ -181,7 +213,7 @@ void ParticleRenderer::ring(const game::ParticleInstance &in, const std::array<f
 // lightning bolt's last point), or, with +0x84, where the two are more than +0x84 ms of age
 // apart. Texture modes 0-2 draw each segment as its own quad (the geometry is the same).
 void ParticleRenderer::stream(const game::World &world, const game::ParticleInstance &in, const float *view,
-                              std::map<std::pair<GLuint, bool>, Batch> &batches) {
+                              const Vec &eye, bool glow_layer, std::map<std::pair<GLuint, bool>, Batch> &batches) {
 	const de::ParticleRendererDef &d = *in.def;
 	de::Transform at = in.actor->world();
 	const bool local = d.generator.local;
@@ -189,9 +221,12 @@ void ParticleRenderer::stream(const game::World &world, const game::ParticleInst
 	Batch &b = batches[{image(d.image), additive}];
 	b.tex = image(d.image);
 	b.additive = additive;
+	b.pyros_fire = additive ? pyros_fire(d) : NoPyrosFire;
 	const Screen screen{view};
 	const float now = float(world.scene_ms_of(in.actor));
-	std::array<float, 4> base = d.color.rgba;
+	const auto bound = world.bound_colour(in.actor, d.color);
+	const de::ColorValue &colour_value = bound ? *bound : d.color;
+	std::array<float, 4> base = colour_value.rgba;
 	const std::array<float, 4> *set_rgb = world.particles->value_color(d.color_ref);
 	if (set_rgb) base = {(*set_rgb)[0], (*set_rgb)[1], (*set_rgb)[2], (*set_rgb)[3] >= 0 ? (*set_rgb)[3] : base[3]};
 	const auto &ps = in.drawn();
@@ -213,13 +248,18 @@ void ParticleRenderer::stream(const game::World &world, const game::ParticleInst
 		case 1: for (auto &x : c) x *= age; break;
 		case 2: for (auto &x : c) x *= 1 - age; break;
 		case 4:
-			if (!set_rgb) c = d.color.eval(age);
+			if (!set_rgb) c = colour_value.eval(age);
 			c = {c[0] * c[3], c[1] * c[3], c[2] * c[3], 1};
 			break;
 		case 5: c = {c[0] * c[3] * p.intensity, c[1] * c[3] * p.intensity, c[2] * c[3] * p.intensity, 1}; break;
 		default: break;  // 0 and 3: constant
 		}
 		if (additive) c = {c[0] * c[3], c[1] * c[3], c[2] * c[3], 1};
+		if (glow_layer) {
+			const Vec position = local ? at.apply(p.pos) : p.pos;
+			const float glow = std::fmin(d.glow_factor * 0.25f, 1.f) * std::exp(-0.0007f * len(sub(position, eye)));
+			for (size_t channel = 0; channel < 3; ++channel) c[channel] *= glow;
+		}
 		return c;
 	};
 	size_t i = 0;
@@ -301,13 +341,15 @@ void ParticleRenderer::triangles(const game::World &world, const game::ParticleI
 	Batch &b = batches[{image(d.image), additive}];
 	b.tex = image(d.image);
 	b.additive = additive;
+	const auto bound = world.bound_colour(in.actor, d.color);
+	const de::ColorValue &colour_value = bound ? *bound : d.color;
 	const std::array<float, 4> *set_rgb = world.particles->value_color(d.color_ref);
 	const bool oriented = d.generator.channels[de::kChOrientation];
 	for (const game::Particle &p : in.drawn()) {
 		Vec c = local ? at.apply(p.pos) : p.pos;
 		float age = std::clamp(p.age, 0.0f, 1.0f);
-		std::array<float, 4> col = set_rgb ? *set_rgb : d.color.eval(age);
-		if (set_rgb && col[3] < 0) col[3] = d.color.eval(age)[3];
+		std::array<float, 4> col = set_rgb ? *set_rgb : colour_value.eval(age);
+		if (set_rgb && col[3] < 0) col[3] = colour_value.eval(age)[3];
 		std::array<float, 4> edge = {col[0], col[1], col[2], 0};
 		if (additive) {
 			col = {col[0] * col[3], col[1] * col[3], col[2] * col[3], 1};
@@ -428,6 +470,23 @@ void ParticleRenderer::trail(const game::World &world, const game::Trail &t, con
 	}
 }
 
+// Some lights and signs are decorative city sprites laid over the far
+// architecture. They inherit its focus only where there is an approved
+// background beneath them. A combat emitter, even a faint one, still
+// protects its entire visible silhouette. Object names are package-local.
+#ifdef OPENBG_RELIT
+static bool scenery_light(const game::GameObject *o,const de::ObjectsFile *city) {
+	if (!city || !o || !o->file) return false;
+	if (o->file!=city) return o->file->master().name=="Flyers";
+	const auto &n=o->name;
+	return n=="BuildingsLightSpawner" || n.starts_with("SpotLightCone-") ||
+	       n.starts_with("BigSquareSign-") || n.starts_with("LongSign-") || n.starts_with("LongSignMSG-Style-") ||
+	       n.starts_with("TallSign-") || n.starts_with("FlameEmmiter") ||
+	       (n.starts_with("Spot") && n.size()==6 && n[4]>='0' && n[4]<='9' && n[5]>='0' && n[5]<='9') ||
+	       n=="Center" || n.starts_with("BottomLight-") || n=="SplashMistSpawner";
+}
+#endif
+
 void ParticleRenderer::draw(const game::World &world, const float *vp, const float *view, const float *eye, bool glow_layer,
                             const std::vector<DeferredDraw> *meshes) {
 	if (!prog_) return;
@@ -478,11 +537,21 @@ void ParticleRenderer::draw(const game::World &world, const float *vp, const flo
 			if (t->stepped == world.frame() && !t->actor->meshes_disabled && (!only || only(t->actor))) trail(world, *t, view, element(t.get(), t->actor, false));
 		}
 	}
+#ifdef OPENBG_RELIT
+	const float fence = relit::plant_fence();
+	const auto *plant = fence > 0 ? world.data().file("PowerPlant") : nullptr;
+#endif
 	for (auto &inp : world.particles->instances()) {
 		const game::ParticleInstance &in = *inp;
 		if (in.drawn().empty() || in.stepped + 1 < world.frame() || in.actor->meshes_disabled || (only && !only(in.actor))) continue;
 		Batches &batches = element(&in, in.actor, true, in.def->placement_times);
 		const de::ParticleRendererDef &d = *in.def;
+		// The screen-space glow alone cannot light a nearby surface.
+		// Only submit projectiles with live additive particles.
+		if (!glow_layer && d.blend!=2 && in.actor->creature_owner && (
+		    in.actor->name=="ProjectileActor" || in.actor->is("Actor\\Creature\\OMF2Projectile"))) {
+			relit::projectile(in.actor->handle, in.actor->world().t.data(), d.glow_factor);
+		}
 		// The glow layer: only renderers with a GlowFactor, scaled by a quarter of it (clamped to 1),
 		// in black exponential fog (density 0.0007; DE_CGenericShader::ActivateAndDrawPatches flag
 		// 0x400).
@@ -493,8 +562,7 @@ void ParticleRenderer::draw(const game::World &world, const float *vp, const flo
 			continue;
 		}
 		if (d.kind == "StreamParticleRenderer") {
-			if (glow_layer) continue;
-			stream(world, in, view, batches);
+			stream(world, in, view, cam, glow_layer, batches);
 			continue;
 		}
 		if (d.kind == "FourFaceTriangle") {
@@ -507,11 +575,21 @@ void ParticleRenderer::draw(const game::World &world, const float *vp, const flo
 		const bool local = d.generator.local;
 		const float scale = len(row(at.r, 0));
 		const bool additive = d.blend != 2;
+#ifdef OPENBG_RELIT
+		// Only the seven persistent rails. Bursts on the same spawners use another image.
+		const bool rail = plant && additive && in.actor->file == plant && in.actor->parent &&
+		                  in.actor->parent->name == "WalleffectPositionParent" &&
+		                  in.actor->name.starts_with("Walleffect") && d.image && d.image.info().name == "BarEnergy" &&
+		                  d.object && d.object.info().name == "New BillboardedQuadParticleRenderer";
+#endif
 		Batch &b = batches[{image(d.image), additive}];
 		b.tex = image(d.image);
 		b.additive = additive;
+		b.pyros_fire = additive ? pyros_fire(d) : NoPyrosFire;
 		// The renderer's colour (DE_CRGBA::NormalizeAlpha for the additive blends).
-		std::array<float, 4> base = d.color.rgba;
+		const auto bound = world.bound_colour(in.actor, d.color);
+		const de::ColorValue &colour_value = bound ? *bound : d.color;
+		std::array<float, 4> base = colour_value.rgba;
 		const std::array<float, 4> *set_rgb = world.particles->value_color(d.color_ref);
 		if (set_rgb) base = {(*set_rgb)[0], (*set_rgb)[1], (*set_rgb)[2], (*set_rgb)[3] >= 0 ? (*set_rgb)[3] : base[3]};
 		if (additive) base = {base[0] * base[3], base[1] * base[3], base[2] * base[3], 1};
@@ -562,7 +640,7 @@ void ParticleRenderer::draw(const game::World &world, const float *vp, const flo
 			case 3: for (auto &x : col) x *= p.intensity; break;
 			case 4: col[3] *= age; break;
 			case 5: col[3] *= 1 - age; break;
-			case 7: col = set_rgb ? base : d.color.eval(age); break;
+			case 7: col = set_rgb ? base : colour_value.eval(age); break;
 			case 8:
 				for (int k = 0; k < 4; ++k) col[size_t(k)] = p.color[size_t(k)] * base[size_t(k)];
 				break;
@@ -570,6 +648,9 @@ void ParticleRenderer::draw(const game::World &world, const float *vp, const flo
 			}
 			if (additive && d.color_mode != 0) col = {col[0] * col[3], col[1] * col[3], col[2] * col[3], 1};
 			if (d.color_mode == 0 && drawn < in.slot_color.size()) col = in.slot_color[drawn];
+#ifdef OPENBG_RELIT
+			if (rail) for (int j = 0; j < 3; ++j) col[size_t(j)] *= 1.f - .48f * fence;
+#endif
 			if (glow_layer) {
 				float k = std::fmin(d.glow_factor * 0.25f, 1.0f) * std::exp(-0.0007f * len(sub(c, cam)));
 				for (int j = 0; j < 3; ++j) col[size_t(j)] *= k;
@@ -819,6 +900,9 @@ void ParticleRenderer::draw(const game::World &world, const float *vp, const flo
 		glActiveTexture(GL_TEXTURE0);
 	};
 	bind();
+#ifdef OPENBG_RELIT
+	const auto *city=relit::horizon_active() && !relit::layer_ids() ? world.data().file("City") : nullptr;
+#endif
 	for (const void *id : order_) {
 		auto it = per_element.find(id);
 		if (it == per_element.end()) continue;
@@ -831,10 +915,32 @@ void ParticleRenderer::draw(const game::World &world, const float *vp, const flo
 		for (auto &[key, b] : it->second) {
 			if (b.v.empty()) continue;
 			glBlendFunc(b.additive ? GL_ONE : GL_SRC_ALPHA, b.additive ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
-			glUniform1i(glGetUniformLocation(prog_, "additive"), b.additive ? 1 : 0);
+			int blend = b.additive ? 1 : 0;
+#ifdef OPENBG_RELIT
+			if (relit::drawing) {
+				relit::write_effects(true,b.additive);
+				if (city) {
+					auto *emitter=elements_[id].actor;
+					const bool decorative=scenery_light(emitter,city);
+					if (decorative) relit::write_focus(false);
+				}
+				if (b.additive) blend=2;
+			}
+#endif
+			glUniform1i(glGetUniformLocation(prog_, "additive"), blend);
+			glUniform1f(glGetUniformLocation(prog_, "pyros_fire_colour"),
+			           b.pyros_fire && !glow_layer ? relit::pyros_fire_colour() : 0.f);
+			glUniform1i(glGetUniformLocation(prog_, "pyros_fireball"), b.pyros_fire == PyrosFireball);
 			glBindTexture(GL_TEXTURE_2D, b.tex);
 			glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(b.v.size() * sizeof(Vertex)), b.v.data(), GL_STREAM_DRAW);
+			// Only the angular coordinate repeats. Sampling the inner edge
+			// at the outer rim leaves a bright polygon around a soft ring.
+			if (b.radial) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 			glDrawArrays(GL_TRIANGLES, 0, GLsizei(b.v.size()));
+			if (b.radial) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+#ifdef OPENBG_RELIT
+			if (relit::drawing) relit::write_effects(false);
+#endif
 		}
 	}
 	glDepthMask(GL_TRUE);

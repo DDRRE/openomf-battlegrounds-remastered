@@ -5,6 +5,8 @@
 // What a click does is the screen's C++ (ProcessButtonClickEvent), here `UIManager::click`.
 #pragma once
 
+#include "ultra_video.h"
+
 #include <functional>
 #include <map>
 #include <memory>
@@ -44,14 +46,14 @@ struct Control {
 // What a page draws besides its button labels, in screen fractions (y down). A text item is
 // anchored at (x0, y0): its left edge, or its centre when centred, and its vertical middle.
 struct DrawItem {
-	enum Kind { Rect, Text, Image, Quad } kind = Rect;
+	enum Kind { Rect, Text, Image, Quad, Texture } kind = Rect;
 	float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
 	float rgba[4] = {1, 1, 1, 1};
 	std::string text;
 	float size = 0;  // text height, screen heights
 	bool centered = false;
 	de::ObjectRef image;
-	uint32_t render_target = 0;  // the handle of an Image\RenderTarget the app has rendered (Capture)
+	uint32_t render_target = 0;  // Image capture handle, or a player-owned texture for Kind::Texture
 	bool cell = false;                 // Text: y0 is the top of a glyph cell `size` high
 	float pts[8] = {}, cols[16] = {};  // Quad: corners (x, y) and a colour each
 	float clip[4] = {};                // drawn only inside, when clip[2] > clip[0]
@@ -91,6 +93,8 @@ public:
 	std::function<void(AppManager &)> on_begin;
 
 	std::vector<Control> controls;
+	// Non-owning. The Options page clears these when its Audio panel closes.
+	std::vector<Ctl *> audio_rows;
 	// The page's 3D controls (built by setup_controls, gone when it deactivates).
 	std::unique_ptr<Gui> gui;
 
@@ -103,6 +107,7 @@ public:
 	// Input the page takes before its buttons: `what` 0 move, 1 press, 2 release, 3 double click.
 	virtual bool mouse(AppManager &, float, float, int) { return false; }
 	virtual bool key(AppManager &, int) { return false; }
+	virtual const Control *open_tab() const { return nullptr; }
 	virtual void wheel(AppManager &, int) {}
 	virtual void text(AppManager &, const std::string &) {}
 	virtual void shown(AppManager &) {}
@@ -222,6 +227,10 @@ class AppManager {
 public:
 	explicit AppManager(World &world);
 
+	// Players can add controls below the two volume sliders. No mixer,
+	// file access or plug-in dependency in the game library.
+	std::function<Button *(Ctl &)> extend_audio;
+
 	World &world;
 	std::string transfer_agent = "OMFBGGUI";
 	// The launcher's InitGUI (2004 build 0x408b20): SetMainFrame, SetTransitionActor, SetBackdropActor,
@@ -236,6 +245,7 @@ public:
 	bool page_finished = false;  // +0x78
 	bool auto_select_mode = false;  // +0x7c
 	bool quit_requested = false;  // g_QuiteOnNextUpdate
+	bool waiting_for_local_input = false;  // A local controller handoff behaves like a modal prompt.
 
 	// Sessions, as the app manager sees them.
 	std::function<bool()> has_local_session;
@@ -253,10 +263,16 @@ public:
 	UIPtr quit_menu();
 	UIPtr help_menu();
 	UIPtr options_menu();
+	bool request_audio_tuner();
 	UIPtr recordings_menu();
 	UIPtr vcr_controls();
+	enum class Vcr { Open, Close, PlayPause, Step, Earlier, Later };
+	bool vcr_input(Vcr action);
 	// TakeScreenShot: the app saves the next drawn frame.
 	bool snapshot_requested = false;
+	std::function<void(int)> replay_review;
+	// Zero queries the card. Negative key symbols are discrete controller actions.
+	std::function<bool(int)> replay_review_key;
 	// DE_CSessionRecord::Replay: play the recording saved at `path`.
 	std::function<bool(const std::string &path)> launch_replay;
 	// Join Game's Join: connect to a server ("host:port"); false with `error` set.
@@ -371,12 +387,19 @@ public:
 	void apply_settings();
 	// CRenderOptions: the user's (the registry), those applied, those the run started with.
 	struct RenderOptions {
-		int lights = 1, reflections = 1, bump = 1, glow = 1, high_detail = 1, shadows = 0, texture = 1;
-		int res_x = 800, res_y = 600, bit_depth = 1;
+		int lights = 1, reflections = 1, bump = 1, glow = 1, high_detail = 1, shadows = 3, texture = 0;
+		int res_x = 800, res_y = 600, bit_depth = 1, borderless = 0;
+		bool operator==(const RenderOptions &) const = default;
 		static RenderOptions from_registry(const AppManager &app);
 		void save(AppManager &app) const;
 	};
 	RenderOptions render_global, render_started;
+	UltraVideo ultra_video;
+	std::function<void(const UltraVideo &)> apply_ultra_video;
+	void load_ultra_video(UltraVideo defaults);
+	void save_ultra_video(const UltraVideo &settings);
+	std::function<bool(const RenderOptions &)> change_window;
+	bool apply_video(const RenderOptions &o);
 	void apply_render(const RenderOptions &o);
 
 	// PageTransitionBusy (Core 0x7019b8f0): the transition actor answers in INT1.
@@ -400,6 +423,7 @@ private:
 	bool notification_shown_ = false;
 	bool first_ui_ = true;
 	UIPtr main_menu_, quit_menu_, in_game_menu_, help_menu_, options_menu_, recordings_menu_, vcr_, client_browser_;
+	bool audio_tuner_requested_ = false;
 };
 
 }  // namespace ui

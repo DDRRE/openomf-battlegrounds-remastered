@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <deque>
 #include <functional>
 #include <map>
 #include <set>
@@ -13,6 +14,7 @@
 #include "de/anim.h"
 #include "de/scene.h"
 #include "gl_util.h"
+#include "reflection_geometry.h"
 
 namespace render {
 
@@ -65,7 +67,19 @@ struct ProjectorTarget {
 	std::string name;  // debugging: its mesh
 };
 
+enum class PracticeFixture { None, Boosted, CeilingPanel };
+enum class ArcticMaterial { None, Sky, Ice };
+
 struct MeshBatch {
+	unsigned paint_stages = 0;  // RGBMain textures carrying authored weights in spare alpha
+	PracticeFixture practice_fixture = PracticeFixture::None;
+	ArcticMaterial arctic_material = ArcticMaterial::None;
+	bool plant_floor = false;
+	int training_material = 0;
+	bool city_deck = false;
+	bool pyros_fire = false;
+	unsigned source_actor = 0;  // scene index plus two for optional layer diagnostics
+	float horizon = 0.f;  // relative aperture on authored scenery, zero on gameplay geometry
 	GLuint vao = 0, vbo = 0;
 	GLsizei count = 0;
 	int stages = 0;
@@ -109,6 +123,10 @@ struct MeshBatch {
 	// Kept for meshes re-posed every frame (fighters): the vertices and their mesh vertex.
 	std::vector<BatchVertex> vertices;
 	std::vector<uint32_t> source;
+#ifdef OPENBG_RELIT
+	std::vector<ReflectionTriangle> reflection_faces;
+	bool reflection_emission = false;
+#endif
 };
 
 // A scene light where it is this frame: its colour and intensity (DE_CLight +0x38, +0x4c, or what
@@ -129,6 +147,8 @@ struct SceneLight {
 	// Its affector is position-static: DE_CStandardRenderLight::UpdateLitActors (Direct3D
 	// 0x2000f720) then lights only what is not (static geometry carries its own lighting).
 	bool position_static = false;
+	float spill_control = 0;  // suppress duplicate projected pools from projectile and hit lights
+	bool projectile_source = false;
 	// DE_CStandardRenderAffector::Intensity (Direct3D 0x20006fa0).
 	float affector_intensity(const std::array<float, 3> &p) const;
 	// DE_CStandardRenderLight::UpdateLitActors: the owners of the lightable render affectors
@@ -156,6 +176,7 @@ struct Lighting {
 };
 // The frame's lights; the app fills it before drawing.
 extern Lighting g_lighting;
+GLuint environment_map();
 // Set for the frame F9 captures: the glow passes are listed in the log.
 extern bool g_capture;
 // Values the scripts set (the arenas' SceneTime), read by modifiers and bump stages as they draw.
@@ -170,12 +191,12 @@ extern const int *g_texture_detail;
 // DE_CD3DTexture::CreateTextureFromImage (Direct3D 0x2001bce0): an image whose AdjustMipMapLevel
 // flag is set (+0x5c) is made from its mip level `Texture Detail` down, when that level exists.
 // Registers such a texture (its full chain uploaded) to start at the applied level.
-void detail_texture(GLuint t, const de::Image &img);
+void detail_texture(GLuint t, const de::Image &img, bool arena = false);
 void forget_detail_texture(GLuint t);
 // Apply a changed Texture Detail to the registered textures (ApplyOptions rebuilds them).
 void apply_texture_detail();
 
-GLuint texture_of(std::map<std::pair<const de::ObjectsFile *, uint32_t>, GLuint> &cache, const de::ObjectRef &r);
+GLuint texture_of(std::map<std::pair<const de::ObjectsFile *, uint32_t>, GLuint> &cache, const de::ObjectRef &r, bool arena = false);
 // Image\AVI textures show the frame for their image's phase (CImage::SetPhase); call once a frame.
 void update_animated_textures(const std::map<std::pair<const de::ObjectsFile *, uint32_t>, float> &phases);
 
@@ -203,6 +224,12 @@ public:
 
 	float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
 	size_t triangles = 0;
+	bool has_horizon = false;
+#ifdef OPENBG_RELIT
+	void reflection_geometry(std::vector<ReflectionTriangle> &out, std::vector<ReflectionTriangle> &emission,
+	                         ReflectionAtlas &atlas) const;
+	uint64_t reflection_revision = 0;
+#endif
 
 private:
 	GLuint texture(const de::ObjectRef &r);
@@ -268,6 +295,17 @@ private:
 	std::map<const void *, std::map<std::pair<const de::ObjectsFile *, uint32_t>, ProjectorTarget>> placed_targets_;
 	std::map<std::pair<const de::ObjectsFile *, uint32_t>, GLuint> textures_;
 	std::map<std::string, GLuint> painted_;
+
+	// Body paint may be used again by debris, which needs its own GL texture.
+	friend class FighterRenderer;
+	struct PaintPixels {
+		std::string key;
+		de::Image format;
+		std::vector<uint8_t> rgba;
+	};
+	std::deque<PaintPixels> ready_paint_;
+	size_t ready_paint_bytes_ = 0;
+	void remember_paint(std::string key, const de::Image &image, const std::vector<uint8_t> &rgba);
 };
 
 // A fighter's mesh, skin and rig (from <Name>Model1.DEObjects and <Name>.DEObjects), drawn with
@@ -282,7 +320,7 @@ public:
 	void load(const de::World &world, const de::ObjectsFile &model_file, const de::ObjectsFile *fighter_file, size_t model = SIZE_MAX, size_t fighter = 0);
 
 	// The pilot's colours (DE_CPilot::UserDefinedColor 0..2), taken once, as the images decode once.
-	void set_paint(const Paint &p);
+	void set_paint(const Paint &p, ActorMeshRenderer *actor_meshes = nullptr);
 	// Pose `sequence` (index into bank, -1 = bind pose) at normalised time t, placed by `world`.
 	void draw(const float *vp, const float *eye, const de::Transform &world, int sequence, float t);
 	// As above, for a creature's animation state: during a prelude, t blends from the pose shown
@@ -319,9 +357,14 @@ public:
 	};
 	void draw(const float *vp, const float *eye, const de::Transform &world, const AnimState &a);
 	// Its glow-layer passes in the pose last drawn.
-	void draw_glow(const float *vp, const float *eye);
+	void draw_glow(const float *vp, const float *eye, bool specular_only = false);
+	bool has_specular() const;
 	// Its meshes in the pose last drawn, with the caller's program bound (shadow silhouettes).
 	void draw_flat() const;
+#ifdef OPENBG_RELIT
+	void reflection_geometry(std::vector<ReflectionTriangle> &out) const;
+#endif
+	const std::array<float,3> &pose_origin() const { return last_at_; }
 	// Second skinned meshes posed by their own bank under one of the body's bones (Gargoyle's
 	// wings: "DE_Wings Mesh" with WingDeformInfo, animated by WingAnimationBank, under Chest via
 	// WingBase). Per attachment, the actor right under that bone, whose child
@@ -348,6 +391,7 @@ private:
 	std::map<std::pair<const de::ObjectsFile *, uint32_t>, GLuint> painted_textures_;
 	std::vector<de::Image> scaled_;  // the filter's scaled images (the model's RGBScaled*)
 	std::vector<de::Image> static_;  // and its static ones (RGBStatic*)
+	std::string scaled_key_, static_key_;
 	struct Attachment {
 		de::Mesh mesh;
 		std::vector<de::Material> materials;
@@ -378,7 +422,7 @@ private:
 	void load_attachments(const de::World &world, const de::ObjectsFile &f, size_t model, uint32_t body_mesh, const de::ObjectsFile &fighter,
 	                      const de::ObjectInfo *body_deform, const de::ObjectInfo *body_bank);
 	void follow(std::vector<de::Transform> &pose, const AnimState &a) const;
-	void build();
+	void build(ActorMeshRenderer *actor_meshes = nullptr);
 	void draw_pose(const float *vp, const float *eye, const de::Transform &world, const std::vector<de::Transform> *pose);
 	GLuint prog_ = 0;
 };

@@ -7,6 +7,7 @@
 // receives the return value; parameters follow at their natural sizes (byte 1, short 2,
 // int/float/bool/pointers 4).
 #pragma once
+#include "game/sound_contact.h"
 
 #include <algorithm>
 #include <array>
@@ -25,6 +26,7 @@
 #include "de/anim.h"
 #include "de/objects_file.h"
 #include "de/scene.h"
+#include "de/value.h"
 #include "vm/executor.h"
 #include "vm/script.h"
 
@@ -104,6 +106,29 @@ struct Input {
 	bool left_punch = false, right_punch = false, left_kick = false, right_kick = false;
 	bool jump = false, evade = false, duck = false;  // duck and evade are one button (id 5) in the original
 	bool duck_evade() const { return duck || evade; }
+};
+
+// Record local presentation observations in order until the next input-history poll.
+class LocalInputSamples {
+public:
+	struct State {
+		uint16_t buttons = 0, directions = 0x100;
+		bool operator==(const State &) const = default;
+	};
+	static State encode(const Input &input);
+	void submit(const Input &input, bool active, uint32_t ms, uint32_t owner);
+	bool active() const { return active_; }
+	template<class Record> void drain(Record record) {
+		for (const auto &sample : pending_) record(sample.state);
+		pending_.clear();
+	}
+
+private:
+	struct Sample { State state; uint32_t time; };
+	std::deque<Sample> pending_;
+	State previous_;
+	uint32_t time_ = 0, owner_ = 0;
+	bool active_ = false;
 };
 
 struct GameObject {
@@ -512,6 +537,17 @@ public:
 	std::vector<de::ObjectRef> behavior_globals(const de::ObjectRef &behavior) const;
 	GameObject *global_object(const de::ObjectRef &r);
 	Input input;
+	void buffer_local_input(bool active, uint32_t ms, uint32_t owner) {
+		local_inputs_.submit(input, active, ms, owner);
+	}
+	// Transient, set by the local Practice player for one tick only.
+	// This is not an input record or a replicated fighter property.
+	struct PracticeTravel {
+		uint32_t actor = 0;
+		float forward = 0, left = 0;
+		unsigned applied = 0;
+		int last_action = 0;
+	} practice_travel;
 	std::map<std::string, InputSequence> standard_inputs;  // kind 26 (Fighter.DEObjects)
 	std::map<std::string, InputSequence> fighter_inputs;   // kind 24 (the fighter's own bank)
 	std::vector<InputRecord> input_history;
@@ -810,6 +846,38 @@ public:
 	GameObject *vcr_ui = nullptr;
 	uint32_t vcr_handle = 0;
 	bool vcr_shown = false;
+    // Playback presentation only. Does not participate in simulation or replay data.
+    struct ReplaySoundTransport {
+        uint64_t cut=0;
+        uint32_t cursor=0, presentation_reset_ms=0;
+        bool active=false, reversing=false, quiet_leader=false;
+        void begin() { active=true; reversing=quiet_leader=false; cursor=0; }
+        void end() { if (active) ++cut; active=false; reversing=quiet_leader=false; cursor=0; }
+        void seek(uint32_t wall_ms,bool backward) {
+            if (!active) return;
+            ++cut;
+            if (backward) {
+                quiet_leader=true;
+                presentation_reset_ms=wall_ms;
+            }
+        }
+        void reverse(bool value,uint32_t wall_ms) {
+            if (active && value && !reversing) seek(wall_ms,true);
+            if (active && !value && reversing) presentation_reset_ms=wall_ms;
+            reversing=active && value;
+        }
+        void at(uint32_t now,uint32_t wall_ms) {
+            if (now<cursor && !reversing) seek(wall_ms,true);
+            cursor=now;
+        }
+        bool drop_rebuilt_leader(uint32_t wall_ms) {
+            // The leaderboard can announce asynchronously as the old session
+            // state settles. Drop only its first fresh lead cue in that window.
+            if (!active || !quiet_leader || wall_ms-presentation_reset_ms>3000) return false;
+            quiet_leader=false;
+            return true;
+        }
+    } replay_sound;
 	std::function<void(GameObject *ui)> show_vcr;
 	std::function<void()> close_ui_stack;
 	// DE_CAppManager::NextUIManager / GetUIManager: the script objects of the pages the app has
@@ -827,6 +895,9 @@ public:
 	// parent a script took it away from (detached_from), at most 64 steps. A destroyed holder's value
 	// objects are gone: 0. No holder: nullopt (the data's value).
 	std::optional<float> held_value(const GameObject *from, const de::ObjectRef &r) const;
+	// Resolve script-written colours on the actor copy that owns each referenced value.
+	void set_rgba_value(const GameObject *holder, const std::string &name, std::array<float, 4> rgba);
+	std::optional<de::ColorValue> bound_colour(const GameObject *from, const de::ColorValue &colour) const;
 	ObjectValue *object_value(GameObject *o, const std::string &name);       // ... or the data's Value\\* child
 	ObjectValue *value_if_any(GameObject *o, const std::string &name);       // object_value, adding no entry when there is none
 	std::string instance_class(uint32_t instance) const {
@@ -911,8 +982,11 @@ public:
 		std::array<float, 3> pos{0, 0, 0};
 		float hotspot = 0, falloff = 0, volume = 1, frequency = 1;
 		bool positional = true;
+		bool replay_leader_announcement = false;
+		SoundContact contact{};
 	};
 	std::vector<SoundRequest> sound_requests;
+	SoundContactHistory sound_contacts;
 	GameObject *music_player = nullptr;  // MusicPlayerActor()
 	GameObject *music_player_actor();
 	// Particle effects (generator instances per drawing actor), stepped every game frame.
@@ -1101,6 +1175,7 @@ private:
 	uint64_t scene_objects_epoch_ = 0, affectors_epoch_ = 0, walk_plan_epoch_ = 0;
 	bool scene_objects_ready_ = false, affectors_ready_ = false;
 	std::vector<GameObject *> scene_objects_cache_, affectors_cache_;
+	std::map<const GameObject *, std::map<std::string, std::array<float, 4>>> instance_colours_;
 	std::shared_ptr<const WalkPlan> walk_plan_;
 	std::vector<GameObject *> make_scene_objects();
 	std::vector<GameObject *> make_affectors();
@@ -1139,6 +1214,7 @@ private:
 	std::map<std::pair<const Brain *, uint32_t>, uint32_t> interface_handles_;  // kind -> bank (global_reference)
 	std::deque<de::AnimBank> banks_;
 	std::vector<uint32_t> to_clean_;  // handles
+	LocalInputSamples local_inputs_;
 	uint32_t frame_ = 0, frame_ms_ = kFrameMs, scene_ms_ = 0, input_ticks_ = 0;
 	uint64_t reference_seq_ = 0;  // orders copies and replacements
 	float pilot_time_add_ = 0;    // DE_CPilot::ObjInitContents' static TimeAdd
@@ -1215,6 +1291,8 @@ void register_need_natives(World &w);
 void register_music_natives(World &w);
 // The pilot behind a pilot object or a fighter (the fighter's own, else a child pilot's).
 Pilot *pilot_of(GameObject *o);
+// Fighter paint, with the faction overriding the pilot's primary colour.
+std::optional<std::array<std::array<float, 3>, 3>> fighter_paint(World &world, GameObject *object);
 void register_simple_physics_natives(World &w);
 // A CData's bytes (DE_CDataBlock), by its block in script memory.
 std::vector<uint8_t> &cdata_bytes(World &w, uint32_t block);

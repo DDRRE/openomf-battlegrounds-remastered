@@ -1,10 +1,15 @@
 // World behaviour on objects made in the test, without game data (an empty data folder).
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 
+#include "de/objects_model.h"
+#include "game/forces.h"
+#include "game/replay.h"
 #include "game/runtime.h"
+#include "game/session.h"
 
 namespace {
 
@@ -139,6 +144,485 @@ void test_scene_lists(game::World &w) {
 	check(walked == 0, "scene lists: walk_affectors no longer meets it");
 }
 
+void test_landing_probe(game::World &w) {
+	// One upward-facing triangle in a synthetic mesh, shared by two surfaces.
+	de::ContentsWriter contents, geometry;
+	auto chunk = contents.begin_chunk(1);
+	contents.string("Landing");
+	contents.end_chunk(chunk);
+	chunk = contents.begin_chunk(6);
+	contents.end_chunk(chunk);
+	chunk = geometry.begin_chunk(1);
+	geometry.u16(3);
+	for (float xyz : {-20.f, 0.f, -20.f, 0.f, 0.f, 20.f, 20.f, 0.f, -20.f}) geometry.f32(xyz);
+	geometry.u16(1);
+	for (uint16_t i = 0; i < 3; ++i) {
+		geometry.u16(i);
+		geometry.u16(0xffff);
+	}
+	geometry.u32(0);
+	geometry.end_chunk(chunk);
+	deo::File fixture;
+	const char signature[] = "Diversions Entertainment Objects File2";
+	fixture.signature.assign(signature, signature + sizeof(signature));
+	auto &mesh = fixture.objects.emplace_back();
+	mesh.contents = contents.take();
+	mesh.ex.push_back({{'O', 'b', 'j', 'E', 'x', 't', 'C', 'o', 'n', 0}, 0, geometry.take()});
+	const struct {
+		float value;
+		bool allowed;
+		const char *description;
+	} materials[] = {
+	    {0.f, false, "landing probe: the nearest surface's zero-value material blocks landing"},
+	    {-1.f, false, "landing probe: a negative material fails"},
+	    {0.01f, true, "landing probe: a positive material passes"},
+	};
+	for (auto &test : materials) {
+		de::ContentsWriter material;
+		chunk = material.begin_chunk(1);
+		material.end_chunk(chunk);
+		chunk = material.begin_chunk(3);
+		material.string("");
+		material.i32(0);
+		material.f32(test.value);
+		material.end_chunk(chunk);
+		fixture.objects.emplace_back().contents = material.take();
+	}
+	de::ObjectsFile data(fixture.write());
+
+	vm::ScriptClass cls;
+	cls.code.classes.push_back({"COMF2Fighter", 0});
+	cls.code.intrinsics.push_back({0, "bool IsNavigable(class CVector)"});
+	cls.code.intrinsics.push_back({0, "bool IsNavigable(class CVector,class CVector)"});
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cm = &compiled;
+	method.cls = &cls;
+	vm::Instance inst;
+	vm::Executor exec(w.memory(), w, inst, 4096);
+	exec.start(method);
+	auto &mem = w.memory();
+	const uint32_t point = mem.alloc(12), end = mem.alloc(12), args = mem.alloc(12);
+	auto probe = [&](float y, uint32_t overload = 0) {
+		game::write_vec(mem, point, {0, y, 0});
+		game::write_vec(mem, end, {0, y - 20, 0});
+		mem.set<uint32_t>(args, 0);
+		mem.set<uint32_t>(args + 4, point);
+		mem.set<uint32_t>(args + 8, end);
+		w.intrinsic(exec, overload, args);
+		return mem.get<uint32_t>(args) != 0;
+	};
+	auto floor = [&](const char *name, float y) {
+		auto *surface = w.create_child(nullptr, name, "Actor\\Affector\\Mesh");
+		surface->shape = game::GameObject::Shape::Mesh;
+		surface->groups = 0x200000;
+		surface->mesh = {&data, 0};
+		surface->local.t[1] = y;
+		w.enter_scene(surface);
+		return surface;
+	};
+	check(!probe(0), "landing probe: no surface fails");
+	check(probe(0, 1), "landing probe: the two-vector overload still accepts a miss");
+	auto *floor_surface = floor("Floor", 0);
+	check(probe(10) && !probe(10.25f), "landing probe: vertical reach includes the lower endpoint");
+	auto slope = [&](float normal_y) {
+		const float z = std::sqrt(1.f - normal_y * normal_y);
+		floor_surface->local.r = {1, 0, 0, 0, normal_y, z, 0, -z, normal_y};
+	};
+	slope(0.75f);
+	check(probe(0), "landing probe: the slope boundary passes");
+	slope(0.74f);
+	check(!probe(0), "landing probe: a steeper surface fails");
+	slope(1.f);
+	for (uint32_t i = 0; i < std::size(materials); ++i) {
+		auto *near_surface = floor("Near floor", 2);
+		auto *material = w.create_child(near_surface, "Landing material", "UniqueActorProperty\\Material");
+		material->file = &data;
+		material->index = i + 1;
+		check(probe(0) == materials[i].allowed, materials[i].description);
+		w.destroy(near_surface);
+	}
+	w.destroy(floor_surface);
+}
+
+void test_hit_evade_interrupt() {
+	game::GameObject fighter;
+	fighter.fighter = true;
+	vm::CompiledMethod fall{}, evade{};
+	fall.name = "Fall(byte)";
+	fall.signature = "BFighter:StandardGetHit.FlyingFall(byte)";
+	evade.name = "HitEvade(byte)";
+	evade.signature = "BFighter:AirHitEvade(byte)";
+	check(game::can_state_interrupt(fighter, fall, evade), "fall can be interrupted by the 2.151 hit evade");
+	evade.name = "HitEvade(byte,bool)";
+	evade.signature = "BFighter:AirHitEvade(byte,bool)";
+	check(game::can_state_interrupt(fighter, fall, evade), "fall can be interrupted by the 2.172 hit evade");
+	evade.name = "HitEvade(byte,float)";
+	evade.signature = "BFighter:AirHitEvade(byte,float)";
+	check(!game::can_state_interrupt(fighter, fall, evade), "fall cannot be interrupted by an unrelated overload");
+}
+
+void test_joystick_orientation(game::World &w) {
+	const char *names[] = {"Up", "UpRight", "Right", "DownRight", "Down", "DownLeft", "Left", "UpLeft"};
+	vm::ScriptClass cls;
+	cls.code.classes.push_back({"CJoystickInputManager", 0});
+	for (const char *name : names)
+		cls.code.intrinsics.push_back({0, std::string("bool IsOrientation") + name + "()"});
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cm = &compiled;
+	method.cls = &cls;
+	vm::Instance inst;
+	vm::Executor exec(w.memory(), w, inst, 4096);
+	exec.start(method);
+	const uint32_t args = w.memory().alloc(4);
+	auto matches = [&](const game::GameObject &pad, int expected) {
+		for (uint32_t i = 0; i < std::size(names); ++i) {
+			w.memory().set<uint32_t>(args, pad.handle);
+			w.intrinsic(exec, i, args);
+			if (w.memory().get<uint32_t>(args) != uint32_t(int(i) == expected)) return false;
+		}
+		return true;
+	};
+	auto *observer_pad = w.create_child(nullptr, "Observer input", "CreatureController\\JoystickInputManager");
+	observer_pad->input_device = 0;
+	w.input_history.push_back({0, 1, 0});
+	bool all = true;
+	for (int i = 0; i < 9; ++i) {
+		observer_pad->pad_record = uint16_t(1u << i);
+		all &= matches(*observer_pad, i);
+	}
+	check(all, "joystick direction tests match exactly one recorded direction, or none when neutral");
+	observer_pad->input_device = -1;
+	observer_pad->pad_orientation = 4;
+	check(matches(*observer_pad, 4), "an unbound joystick reads its default direction");
+	auto *fighter = w.create_child(nullptr, "Player", "Actor");
+	fighter->fighter = fighter->user_controlled = true;
+	auto *player_pad = w.create_child(fighter, "Player input", "CreatureController\\JoystickInputManager");
+	player_pad->input_device = 0;
+	check(matches(*player_pad, 0), "a player's joystick reads the fighter input history");
+	w.input_history.clear();
+	w.destroy(fighter);
+	w.destroy(observer_pad);
+}
+
+void test_local_input_clock(const std::filesystem::path &dir) {
+	game::World w(dir);
+	auto session = std::make_shared<game::SessionState>();
+	session->obj = w.create_child(nullptr, "Input clock test", "Session\\Standard");
+	w.sessions.push_back(session);
+	w.session = session;
+	w.scene_genesis(nullptr);
+	auto *fighter = w.create_child(session->obj, "Player", "Actor");
+	fighter->fighter = fighter->user_controlled = true;
+	auto *pad = w.create_child(fighter, "Player input", "CreatureController\\JoystickInputManager");
+	pad->input_device = 0;
+	w.enter_scene(session->obj);
+	w.scene_genesis(session->obj);
+	w.scene_clock(session->obj).scale = 1.55;
+
+	w.input.left_kick = true;
+	w.buffer_local_input(true, 16, 1);
+	w.pass_scene(nullptr, 16);
+	w.pass_scene(session->obj, 16);
+	const auto press = w.input_ticks();
+	game::InputSequence kick{{4, 4, 0x100, 0, 0, 15, 0}};
+	check(press == 1 && w.verify(kick), "buffered solo input is sampled on the root clock");
+	for (unsigned i = 0; i < 15; ++i) {
+		w.buffer_local_input(true, 16, 1);
+		w.pass_scene(nullptr, 16);
+		w.pass_scene(session->obj, 16);
+	}
+	check(w.input_ticks() - press == 15 && w.verify(kick),
+	      "Turbo fighter ticks do not expire the retail input window early");
+	w.buffer_local_input(true, 16, 1);
+	w.pass_scene(nullptr, 16);
+	w.pass_scene(session->obj, 16);
+	check(!w.verify(kick), "the kick expires on the next unscaled input tick");
+	const auto before = w.input_ticks();
+	w.buffer_local_input(false, 32, 1);
+	w.pass_scene(nullptr, 32);
+	w.pass_scene(session->obj, 32);
+	check(w.input_ticks() - before == 3, "unbuffered manager keeps the existing session clock");
+}
+
+void test_air_attack_guide(game::World &w) {
+	auto *attacker = w.create_child(nullptr, "Air guide attacker", "Actor");
+	auto *victim = w.create_child(nullptr, "Air guide target", "Actor");
+	victim->fighter = true;
+	victim->local.t = {0, 12, 16};
+	victim->momentum = {0, 1.6f, 0};
+	victim->on_floor = false;
+	attacker->last_hit = victim;
+	attacker->on_floor = false;
+	attacker->guide_mode = 1;
+	attacker->guide_frames = 2;
+	attacker->guide_power = 0.1f;
+	attacker->momentum = {0, 0.4f, 0};
+	w.guide(*attacker);
+	check(std::abs(attacker->local.t[1] - 0.78624f) < 1e-5f &&
+	      std::abs(attacker->momentum[1] - 0.431408f) < 1e-5f,
+	      "air guidance moves and lifts the attacker towards the victim");
+	check(attacker->guide_frames == 1 && attacker->gravity == 0.2f && attacker->gravity_recover == 0.1f,
+	      "guiding towards a higher airborne fighter uses the stock gravity recovery");
+	attacker->gravity = 1;
+	victim->on_floor = true;
+	w.guide(*attacker);
+	check(attacker->gravity == 1, "a grounded victim does not trigger the gravity change");
+	w.destroy(attacker);
+	w.destroy(victim);
+}
+
+void test_attack_owner_copy(const std::filesystem::path &dir) {
+	game::World w(dir);
+	vm::ScriptClass cls;
+	cls.code.classes.push_back({"CObject::CAttackInfo", 0});
+	cls.code.intrinsics.push_back({0, "SetOwner(class CActor)"});
+	cls.code.intrinsics.push_back({0, "class CActor Owner()"});
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cls = &cls;
+	method.cm = &compiled;
+	vm::Instance inst;
+	auto &mem = w.memory();
+	vm::Executor exec(mem, w, inst, 4096);
+	exec.start(method);
+	const uint32_t args = mem.alloc(8);
+	const uint32_t attack = w.make_instance("CObject::CAttackInfo", 1);
+	auto *attacker = w.create_child(nullptr, "Attack owner", "Actor");
+	mem.set<uint32_t>(args, attack);
+	mem.set<uint32_t>(args + 4, attacker->handle);
+	w.intrinsic(exec, 0, args);
+	const uint32_t copy = w.new_local_instance(exec, 0, attack);
+	mem.set<uint32_t>(args, copy);
+	w.intrinsic(exec, 1, args);
+	check(mem.get<uint32_t>(args) == attacker->handle, "a by-value attack keeps its owner in the victim's state");
+	w.destroy(attacker);
+	mem.set<uint32_t>(args, copy);
+	w.intrinsic(exec, 1, args);
+	check(mem.get<uint32_t>(args) == 0, "a copied attack cannot resolve a destroyed owner");
+}
+
+void test_remove_event_relays(game::World &w) {
+	vm::ScriptClass cls;
+	cls.code.classes.push_back({"CObject", 0});
+	cls.code.classes.push_back({"CActor", 0});
+	cls.code.classes.push_back({"CSession", 0});
+	cls.code.intrinsics.push_back({0, "RemoveEventRelays(class CClassExecutorInstance,Method(class CEvent))"});
+	cls.code.intrinsics.push_back({1, "RemoveEventRelays(class CClassExecutorInstance)"});
+	cls.code.intrinsics.push_back({2, "RemoveEventRelays(class CClassExecutorInstance)"});
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cls = &cls;
+	method.cm = &compiled;
+	game::Brain caller, carrier, other;
+	auto &mem = w.memory();
+	caller.inst.handle = mem.alloc(4);
+	carrier.inst.handle = mem.alloc(4);
+	other.inst.handle = mem.alloc(4);
+	vm::Executor exec(mem, w, caller.inst, 4096);
+	exec.start(method);
+	const uint32_t args = mem.alloc(12);
+	auto *target = w.create_child(nullptr, "Ball carrier", "Actor");
+	auto *separate = w.create_child(nullptr, "Other recipient", "Actor");
+	w.relays[target] = {{&carrier, 9}, {&caller, 9}, {&carrier, 10}, {&other, 9}};
+	w.relays[separate] = {{&carrier, 9}};
+	auto remove = [&](uint32_t overload, uint32_t executor) {
+		mem.set<uint32_t>(args, target->handle);
+		mem.set<uint32_t>(args + 4, executor);
+		mem.set<uint32_t>(args + 8, 9);
+		w.intrinsic(exec, overload, args);
+	};
+	remove(0, 0);
+	check(w.relays[target].size() == 4, "event relay removal skips a null executor");
+	remove(0, carrier.inst.handle);
+	check(w.relays[target] == decltype(w.relays)::mapped_type{{&caller, 9}, {&other, 9}},
+	      "object relay removal matches the passed executor regardless of method");
+	check(w.relays[separate].size() == 1, "event relay removal is local to the target");
+	remove(1, caller.inst.handle);
+	remove(2, other.inst.handle);
+	check(!w.relays.contains(target), "actor and session relay removal share executor matching");
+	w.destroy(separate);
+	w.destroy(target);
+}
+
+void test_session_actor_in_focus(game::World &w) {
+	vm::ScriptClass cls;
+	cls.code.classes.push_back({"CSession", 0});
+	cls.code.intrinsics.push_back({0, "class CActor ActorInFocus()"});
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cls = &cls;
+	method.cm = &compiled;
+	vm::Instance inst;
+	auto &mem = w.memory();
+	vm::Executor exec(mem, w, inst, 4096);
+	exec.start(method);
+	const uint32_t args = mem.alloc(4);
+	auto focus = [&](const game::GameObject *session) {
+		mem.set<uint32_t>(args, session ? session->handle : 0);
+		w.intrinsic(exec, 0, args);
+		return w.object(mem.get<uint32_t>(args));
+	};
+	auto session = std::make_shared<game::SessionState>();
+	session->obj = w.create_child(nullptr, "Match", "Session\\Standard");
+	w.sessions.push_back(session);
+	for (const char *name : {"Previous player", "Current player"}) {
+		auto slot = std::make_unique<game::SessionSlot>();
+		slot->creature = w.create_child(session->obj, name, "Actor");
+		session->slots.push_back(std::move(slot));
+	}
+	auto *earlier = session->slots[0]->creature;
+	auto *later = session->slots[1]->creature;
+	check(focus(session->obj) == nullptr, "actor in focus is empty when no creature is user controlled");
+	later->user_controlled = true;
+	check(focus(session->obj) == later, "actor in focus skips nonlocal creatures");
+	earlier->user_controlled = true;
+	check(focus(session->obj) == earlier, "actor in focus follows session slot order");
+	check(focus(nullptr) == nullptr, "a null receiver has no focus");
+	w.sessions.pop_back();
+	w.destroy(session->obj);
+}
+
+void test_primary_colour(game::World &w) {
+	static vm::ScriptClass cls = [] {
+		vm::ScriptClass script;
+		script.code.classes.push_back({"COMF2Fighter", 0});
+		script.code.classes.push_back({"CFaction", 0});
+		script.code.intrinsics.push_back({0, "GetColor(int,class CColorRGBA)"});
+		script.code.intrinsics.push_back({1, "GetColor(int,class CColorRGBA)"});
+		return script;
+	}();
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cls = &cls;
+	method.cm = &compiled;
+	vm::Instance instance{};
+	auto &mem = w.memory();
+	vm::Executor exec(mem, w, instance, 4096);
+	exec.start(method);
+	const uint32_t args = mem.alloc(12);
+	const uint32_t out = mem.alloc(16);
+	game::Pilot pilot;
+	pilot.colours[0] = {0.2f, 0.4f, 0.6f};
+	auto *fighter = w.create_child(nullptr, "Fighter", "Actor");
+	fighter->fighter = true;
+	fighter->pilot = &pilot;
+	auto *faction = w.create_child(nullptr, "Faction", "Actor");
+	auto colour = [&](uint32_t intrinsic, game::GameObject *object) {
+		mem.set<uint32_t>(args, object->handle);
+		mem.set<int32_t>(args + 4, 2);
+		mem.set<uint32_t>(args + 8, out);
+		mem.set<float>(out + 12, 0.5f);
+		w.intrinsic(exec, intrinsic, args);
+		return std::array{mem.get<float>(out), mem.get<float>(out + 4), mem.get<float>(out + 8), mem.get<float>(out + 12)};
+	};
+	check(colour(0, fighter) == std::array{0.2f, 0.4f, 0.6f, 1.f}, "fighter GetColor writes opaque primary regardless of requested slot");
+	check(colour(1, faction) == std::array{1.f, 1.f, 1.f, 1.f}, "faction GetColor uses opaque white without a colour");
+	w.destroy(fighter);
+	w.destroy(faction);
+}
+
+void test_instance_colour(game::World &w) {
+	static const int file_tag = 0;
+	const auto *file = reinterpret_cast<const de::ObjectsFile *>(&file_tag);
+	auto *left = w.create_child(nullptr, "Left", "Actor");
+	auto *right = w.create_child(nullptr, "Right", "Actor");
+	for (auto *holder : {left, right}) {
+		auto *value = w.create_child(holder, "TeamColor", "Value\\RGBA");
+		value->file = file;
+		value->index = 7;
+	}
+	de::ColorValue beam;
+	beam.color = std::make_shared<de::ColorValue>();
+	beam.color->object = {file, 7};
+	beam.alpha = std::make_shared<de::FloatValue>();
+	beam.alpha->value = 0.25f;
+	auto *detached = w.create_child(nullptr, "Beam", "Actor");
+	detached->detached_from = left;
+
+	static vm::ScriptClass cls = [] {
+		vm::ScriptClass script;
+		script.code.classes.push_back({"CObject", 0});
+		script.code.intrinsics.push_back({0, "SetRGBAValue(string,class CColorRGBA)"});
+		return script;
+	}();
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cls = &cls;
+	method.cm = &compiled;
+	vm::Instance instance{};
+	auto &mem = w.memory();
+	vm::Executor exec(mem, w, instance, 4096);
+	exec.start(method);
+	const uint32_t args = mem.alloc(12);
+	const uint32_t input = mem.alloc(16);
+	mem.set<uint32_t>(args, left->handle);
+	mem.set<uint32_t>(args + 4, w.string("TeamColor"));
+	mem.set<uint32_t>(args + 8, input);
+	mem.set<float>(input, 0.25f);
+	mem.set<float>(input + 4, 0.5f);
+	mem.set<float>(input + 8, 1.f);
+	mem.set<float>(input + 12, 0.5f);
+	w.intrinsic(exec, 0, args);
+	const auto changed = w.bound_colour(detached, beam);
+	check(changed && changed->eval(0) == std::array{0.25f, 0.5f, 1.f, 0.125f}, "instance colour keeps the authored alpha modulator through detachment");
+	check(!w.bound_colour(right, beam), "instance colour does not leak to a copy of the same data value");
+	check(beam.eval(0) == std::array{1.f, 1.f, 1.f, 0.25f}, "instance colour does not mutate the cached source");
+	w.destroy(left);
+	check(!w.bound_colour(detached, beam), "instance colour is discarded with its holder");
+	w.destroy(detached);
+	w.destroy(right);
+}
+
+void test_destroy_particle_instance(game::World &w) {
+	static vm::ScriptClass cls = [] {
+		vm::ScriptClass script;
+		script.code.classes.push_back({"CParticleGenerator", 0});
+		script.code.intrinsics.push_back({0, "class CInstance AssureInstance(class CActor,float)"});
+		script.code.intrinsics.push_back({0, "DestroyInstance(class CActor)"});
+		return script;
+	}();
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cls = &cls;
+	method.cm = &compiled;
+	vm::Instance instance{};
+	auto &mem = w.memory();
+	vm::Executor exec(mem, w, instance, 4096);
+	exec.start(method);
+	const uint32_t args = mem.alloc(12);
+	static const int file_tag = 0;
+	const auto *file = reinterpret_cast<const de::ObjectsFile *>(&file_tag);
+	auto *generator = w.create_child(nullptr, "Generator", "ParticleGenerator");
+	auto *other_generator = w.create_child(nullptr, "Other generator", "ParticleGenerator");
+	generator->file = other_generator->file = file;
+	generator->index = 4;
+	other_generator->index = 5;
+	auto *left = w.create_child(nullptr, "Left", "Actor");
+	auto *right = w.create_child(nullptr, "Right", "Actor");
+	auto call = [&](uint32_t method_index, game::GameObject *source, game::GameObject *actor) {
+		mem.set<uint32_t>(args, source->handle);
+		mem.set<uint32_t>(args + 4, actor->handle);
+		mem.set<float>(args + 8, 0.f);
+		w.intrinsic(exec, method_index, args);
+		return mem.get<uint32_t>(args);
+	};
+	const uint32_t handle = call(0, generator, left);
+	const uint32_t other_actor = call(0, generator, right);
+	const uint32_t other_source = call(0, other_generator, left);
+	call(1, generator, left);
+	call(1, generator, left);
+	const uint32_t recreated = call(0, generator, left);
+	check(handle && recreated && handle != recreated, "destroying a particle instance invalidates its handle and allows re-creation");
+	check(other_actor && call(0, generator, right) == other_actor, "destroying a particle instance keeps the generator's other actors");
+	check(other_source && call(0, other_generator, left) == other_source, "destroying a particle instance keeps the actor's other generators");
+	w.destroy(right);
+	w.destroy(left);
+	w.destroy(other_generator);
+	w.destroy(generator);
+}
+
 }  // namespace
 
 int main() {
@@ -149,6 +633,17 @@ int main() {
 		test_held_value(w);
 		test_instance_reuse(w);
 		test_scene_lists(w);
+		test_landing_probe(w);
+		test_hit_evade_interrupt();
+		test_joystick_orientation(w);
+		test_local_input_clock(dir);
+		test_air_attack_guide(w);
+		test_attack_owner_copy(dir);
+		test_remove_event_relays(w);
+		test_session_actor_in_focus(w);
+		test_primary_colour(w);
+		test_instance_colour(w);
+		test_destroy_particle_instance(w);
 	}
 	printf("%s (%d failures)\n", failures ? "FAIL" : "OK", failures);
 	return failures != 0;

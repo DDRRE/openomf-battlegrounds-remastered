@@ -677,8 +677,20 @@ public:
 			app.set_last();
 			return;
 		}
-		if (&c == open_) return;
+		if (&c == open_) {
+			if (&c == audio_ && app.extend_audio) gui->key('x');
+			return;
+		}
 		open(app, &c);
+	}
+	bool key(AppManager &app, int sym) override {
+		return sym == 'x' && app.extend_audio && open_ && open_ == audio_ && gui && gui->key(sym);
+	}
+	const Control *open_tab() const override { return open_; }
+	void open_tuner(AppManager &app) {
+		if (!audio_ || !gui || gui->modal() || !app.extend_audio) return;
+		if (open_!=audio_) click(app,*audio_);
+		gui->key('x');
 	}
 	// The robot's teardown (0x35060b00) destroys the panel without applying it.
 	void deactivated(AppManager &) override { close_panel(); }
@@ -688,6 +700,7 @@ public:
 
 private:
 	void close_panel() {
+		audio_rows.clear();
 		on_apply_ = nullptr;
 		on_update_ = nullptr;
 		open_ = nullptr;
@@ -754,6 +767,7 @@ private:
 			Ctl *r = body->add<Ctl>()->scale(0, top, 1, top + 0.2f);
 			r->add<Ctl>()->scale(0, 0, 0.45f, 0.5f)->add<Text>(label, g.vy(16), theme::kText, 0);
 			auto *s = r->add<Slider>(value);
+			audio_rows.push_back(s);
 			s->scale(0.16f, 0.5f, 0.84f, 0.9f);
 			auto *v = r->add<Ctl>()->scale(0.85f, 0.5f, 1, 1)->add<Text>("0", g.vy(16), Rgba{1, 1, 0, 1}, 0);
 			// InternalSetValue (0x3505e740), display mode 0.
@@ -767,6 +781,10 @@ private:
 		};
 		row("Music Volume", 0, &st->music, "Audio\\Music Volume", &World::music_volume);
 		row("Sound Volume", 0.2f, &st->sfx, "Audio\\SFX Volume", &World::sfx_volume);
+		if (app.extend_audio) {
+			auto *extra = app.extend_audio(*body->add<Ctl>()->scale(0, 0.44f, 1, 1));
+			if (extra) audio_rows.push_back(extra);
+		}
 		on_apply_ = [&app, st] {
 			app.world.music_volume = st->music, app.world.sfx_volume = st->sfx;
 			app.set_registry_string("Audio\\Music Volume", std::to_string(st->music));
@@ -774,20 +792,86 @@ private:
 		};
 	}
 
-	// DE_CVideoPanelRobot: a copy of the user's render options (CRenderOptions) behind the
-	// controls, written back each pre-draw; Apply (enabled while they differ from what is
-	// applied) applies them, all but the resolution and bit depth, which wait for the next start.
+	// Keep secondary and primary actions in equal-width slots at every viewport size.
+	std::pair<Button *, Button *> video_actions(Gui &g, Ctl *column, const char *secondary, const char *primary) {
+		auto *row = column->add<Ctl>();
+		row->len_y = g.vy(29);
+		auto *left = row->add<Button>(secondary, Button::Push);
+		auto *right = row->add<Button>(primary, Button::Push);
+		left->scale(.06f, .08f, .48f, 1.f);
+		right->scale(.52f, .08f, .94f, 1.f);
+		return {left, right};
+	}
+
+	// The renderer owns the capabilities. This panel only edits and saves their values.
+	void ultra(AppManager &app, Gui &g, Ctl *body, std::function<void(Ctl *)> back) {
+		struct Draft {
+			UltraVideo settings;
+			int page = 0;
+			std::array<float, ultra_count> sliders{};
+			std::array<int, ultra_count> switches{};
+		};
+		auto st = std::make_shared<Draft>();
+		st->settings = app.ultra_video;
+		auto *column = body->add<Stack>();
+		auto *page = combo(g, column, "Effect group",
+		                   {"Optics", "Armor", "Lighting", "Neo Vegas", "Power Plant and Desert"}, &st->page, .46f);
+		std::array<Stack *, 5> pages{};
+		for (auto &p : pages) p = column->add<Stack>();
+		for (size_t i = 0; i < ultra_controls.size(); ++i) {
+			const auto &c = ultra_controls[i];
+			const size_t group = size_t(c.page) + size_t(c.page == UltraPage::Arenas && i >= size_t(UltraSetting::Ring));
+			auto *panel = pages[group];
+			auto *holder = describe(g, panel, c.label, .60f);
+			panel->len_y += holder->parent->len_y;
+			if (c.unit == UltraUnit::Switch) {
+				st->switches[i] = st->settings.values[i] > 0.f;
+				holder->add<Combo>(std::vector<std::string>{"Off", "On"}, &st->switches[i])->on_change = [st, i](int value) {
+					st->settings.values[i] = float(value);
+				};
+				continue;
+			}
+			st->sliders[i] = (st->settings.values[i] - c.lo) / (c.hi - c.lo);
+			auto *slider = holder->add<Slider>(&st->sliders[i]);
+			slider->scale(0, .22f, .74f, .8f);
+			auto *label = holder->add<Ctl>()->scale(.75f, 0, 1, 1)->add<Text>("", g.vy(14), theme::kText, 2);
+			auto show = [label, unit=c.unit, scale=i == size_t(UltraSetting::Dof) ? .25f : 1.f](float f) {
+				char value[24];
+				if (unit == UltraUnit::Percent) std::snprintf(value, sizeof value, "%.0f%%", f * 100 * scale);
+				else std::snprintf(value, sizeof value, "%.1f", f);
+				label->str = value;
+			};
+			show(st->settings.values[i]);
+			slider->on_change = [st, show, i](float x) {
+				const auto &c = ultra_controls[i];
+				st->settings.values[i] = c.lo + (c.hi - c.lo) * x;
+				show(st->settings.values[i]);
+			};
+		}
+		for (size_t i = 1; i < pages.size(); ++i) pages[i]->hidden = true;
+		page->on_change = [pages](int active) {
+			for (size_t i = 0; i < pages.size(); ++i) pages[i]->hidden = int(i) != active;
+		};
+		auto [display, apply] = video_actions(g, column, "Back to Video", "Apply");
+		apply->on_click = [&app, st] { app.save_ultra_video(st->settings); };
+		display->on_click = [column, back = std::move(back)] { back(column); };
+		g.layout();
+		g.set_focus(page);
+		on_update_ = [&app, st, apply] { apply->disabled = st->settings == app.ultra_video; };
+	}
+
+	// Keep edits local until Apply. The desktop mode uses the current display's resolution.
 	void video(AppManager &app, Gui &g) {
 		Ctl *body = panel(g, "Video Options");
 		struct State {
 			AppManager::RenderOptions o;
-			int res = 0;
+			AppManager::RenderOptions applied;
+			int res = 0, enabled = 0;
 			std::vector<std::pair<int, int>> modes;
-			bool apply = false;
-			Button *apply_button = nullptr;
 		};
 		auto st = std::make_shared<State>();
-		st->o = AppManager::RenderOptions::from_registry(app);
+		st->o = st->applied = app.render_global;
+		st->enabled = app.ultra_video.pipeline == VideoPipeline::Ultra;
 		st->modes = app.resolutions;
 		if (st->modes.empty()) st->modes = {{640, 480}, {800, 600}, {1024, 768}, {1280, 960}, {1600, 1200}};
 		if (std::find(st->modes.begin(), st->modes.end(), std::pair{st->o.res_x, st->o.res_y}) == st->modes.end()) {
@@ -801,40 +885,61 @@ private:
 			if (st->modes[i] == std::pair{st->o.res_x, st->o.res_y}) st->res = int(i);
 		}
 		auto *column = body->add<Stack>();
+		auto *mode = combo(g, column, "Display mode", {"Windowed", "Borderless Fullscreen"}, &st->o.borderless, 0.44f);
+		mode->disabled = !app.change_window;
+		auto *size = combo(g, column, "Window size", names, &st->res, 0.44f);
+		size->disabled = !app.change_window || st->o.borderless != 0;
 		check(g, column, "Lights", &st->o.lights);
 		check(g, column, "Reflections", &st->o.reflections);
 		check(g, column, "Glow", &st->o.glow);
 		check(g, column, "Bump Mapping", &st->o.bump);
 		check(g, column, "High Detail Geometry", &st->o.high_detail);
 		combo(g, column, "Shadows", {"None", "Low Quality", "Medium Quality", "High Quality"}, &st->o.shadows, 0.35f);
-		combo(g, column, "BitsPerPixel", {"16 BPP", "32 BPP"}, &st->o.bit_depth, 0.5f);
-		combo(g, column, "Resolutions", names, &st->res, 0.5f);
 		combo(g, column, "Texture Detail", {"High Quality", "Medium Quality", "Low Quality"}, &st->o.texture, 0.5f);
-		auto *apply = column->add<Button>("Apply", Button::Push);
-		apply->len_y = 30;
-		apply->scale(0.3f, 0, 0.7f, 1);
+		Button *apply = nullptr;
+		Button *more = nullptr;
+		Button *enable = nullptr;
+		if (app.apply_ultra_video) {
+			enable = check(g, column, "Enable Ultra graphics", &st->enabled);
+			std::tie(more, apply) = video_actions(g, column, "Ultra settings", "Apply");
+			more->disabled = !st->enabled;
+			enable->on_click = [&app, st, more] {
+				auto settings = app.ultra_video;
+				settings.pipeline = st->enabled ? VideoPipeline::Ultra : VideoPipeline::Classic;
+				app.save_ultra_video(settings);
+				more->disabled = !st->enabled;
+			};
+		} else {
+			apply = column->add<Button>("Apply", Button::Push);
+			apply->len_y = g.vy(29);
+			apply->scale(.29f, .08f, .71f, 1.f);
+		}
 		apply->disabled = true;
-		apply->on_click = [st] { st->apply = true; };
-		st->apply_button = apply;
-		// ProcessPreDraw (0x3505eef0).
-		on_update_ = [&app, st] {
-			if (st->res >= 0 && size_t(st->res) < st->modes.size()) st->o.res_x = st->modes[size_t(st->res)].first, st->o.res_y = st->modes[size_t(st->res)].second;
-			static bool told = false;
-			const AppManager::RenderOptions &started = app.render_started;
-			if (!told && (st->o.res_x != started.res_x || st->o.res_y != started.res_y || st->o.bit_depth != started.bit_depth)) {
-				told = true;
-				app.notify("Video Options", "Resolution and bit depth changes will take effect next time you start the game.");
-			}
-			st->o.save(app);
-			const AppManager::RenderOptions &now = app.render_global;
-			bool same = st->o.shadows == now.shadows && st->o.texture == now.texture && st->o.lights == now.lights &&
-			            st->o.reflections == now.reflections && st->o.glow == now.glow && st->o.bump == now.bump && st->o.high_detail == now.high_detail;
-			st->apply_button->disabled = same;
-			if (!same && st->apply) {
-				st->apply = false;
-				app.apply_render(st->o);
-			}
+		apply->on_click = [&app, st, mode] {
+			if (app.apply_video(st->o)) mode->gui.set_focus(mode);
 		};
+		auto update = [&app, st, size, apply] {
+			if (st->applied.borderless != app.render_global.borderless)
+				st->o.borderless = app.render_global.borderless;
+			st->applied = app.render_global;
+			if (st->res >= 0 && size_t(st->res) < st->modes.size())
+				std::tie(st->o.res_x, st->o.res_y) = st->modes[size_t(st->res)];
+			size->disabled = !app.change_window || st->o.borderless != 0;
+			apply->disabled = st->o == app.render_global;
+		};
+		if (more) {
+			more->on_click = [this, &app, &g, body, column, more, update] {
+				column->hidden = true;
+				ultra(app, g, body, [this, &g, column, more, update](Ctl *effects) {
+					effects->destroy();
+					column->hidden = false;
+					g.layout();
+					g.set_focus(more);
+					on_update_ = update;
+				});
+			};
+		}
+		on_update_ = update;
 	}
 
 	// DE_CGameplayPanelRobot (0x3505b170) and its DE_CAutoPopulateListRobot (0x3505d7b0): a pilot
@@ -1227,7 +1332,35 @@ public:
 		show_overlay = false;
 		autodestroy = false;
 	}
-	void deactivated(AppManager &app) override { app.world.vcr_shown = false; }
+	void deactivated(AppManager &app) override {
+		app.world.vcr_shown = false;
+		app.world.replay_sound.reverse(false,app.world.system_ms());
+	}
+
+	// Transport commands use the existing temporal master. One native step
+	// is 50 ms before the session speed multiplier, not one displayed frame.
+	void transport(World &w, AppManager::Vcr action) {
+		using Vcr = AppManager::Vcr;
+		auto *session = replay_session(w);
+		if (!session || !session->obj || snapshot_ || hide_ > 0) return;
+		if (action == Vcr::PlayPause) {
+			paused_ = mode_ != 0 || !paused_;
+			mode_ = 0;
+			return;
+		}
+		const double scale = w.scene_clock(session->obj).scale;
+		if (!(scale > 0)) return;
+		// The opening second can replay the Rules sequence even at a small
+		// positive timestamp. Keep pad seeks out of it and inside the tape.
+		const double earlier = std::max(0., double(w.scene_ms()) - 1000.);
+		const double later = std::max(0., double(replay_end_ms(w)) - w.scene_ms());
+		paused_ = 1;
+		mode_ = 0;
+		const double ms = action == Vcr::Step ? 50. : action == Vcr::Earlier ? -1000. : 1000.;
+		const double shift = std::clamp(ms, -std::floor(earlier / scale), std::floor(later / scale));
+		if (shift!=0 && action!=Vcr::Step) w.replay_sound.seek(w.system_ms(),shift<0);
+		w.passed_ms += shift;
+	}
 
 	// DE_CVCRRobot (0x35065760): in VCRUIManager.Fill (0.2..0.8 down the VCR rectangle) the
 	// transport buttons across the first 0.35 (DE_CAutoStackHorizontalRobot, spacing 0.1), the
@@ -1255,11 +1388,27 @@ public:
 		auto *snap = fill_->add<Button>("Snapshot", Button::Push);
 		snap->scale(0.9f, 0.7f, 1, 1);
 		snap->bound = &snapshot_;
+		if (app.replay_review) {
+			for (int i=0; i<int(review_.size()); ++i) {
+				auto *button = fill_->add<Button>(i<3 ? "Pin " + std::to_string(i+1) : "Review", Button::Push);
+				button->scale(.40f+i*.15f,.35f,.54f+i*.15f,.64f);
+				button->on_click = [&app,i] { app.replay_review(i); };
+				review_[size_t(i)] = button;
+			}
+		}
 		last_ = app.world.system_ms();
 	}
 	// ObjUpdate.
 	void update(AppManager &app) override {
 		World &w = app.world;
+		// At natural end the slot that used to dismiss the panel is gone.
+		if (!replaying(w)) {
+			if (w.vcr_handle && w.object(w.vcr_handle) == w.vcr_ui) w.clean_later(w.vcr_ui);
+			w.vcr_ui = nullptr;
+			w.vcr_handle = 0;
+			app.set_next(nullptr, false);
+			return;
+		}
 		// SystemTime (gTime, 2.123 OMF DE_CVCRControls::ObjUpdate 0x10765e70).
 		uint32_t now = w.system_ms();
 		float dt = float(now - last_);
@@ -1290,7 +1439,17 @@ public:
 		if (hide_ > 0) return;
 		float end = float(replay_end_ms(w));
 		if (end <= 0) return;
-		if (slider_ != last_slider_) w.passed_ms += double(end * slider_ - w.scene_ms());  // seek
+		if (slider_ != last_slider_) {
+			const auto *session = replay_session(w);
+			const double scale = session && session->obj ? w.scene_clock(session->obj).scale : 0.;
+			if (scale > 0.) {
+				const double shift = (double(end) * slider_ - w.scene_ms()) / scale;
+				if (shift != 0.) {
+					w.replay_sound.seek(now, shift < 0.);
+					w.passed_ms += shift;
+				}
+			}
+		}
 		slider_ = std::clamp(w.scene_ms() / end, 0.0f, 1.0f);
 		if (ff_) ff_ = 0, mode_ = mode_ != 1 ? 1 : 0;
 		if (rewind_) rewind_ = 0, mode_ = mode_ != 2 ? 2 : 0;
@@ -1304,6 +1463,7 @@ public:
 			speed = std::array<float, 4>{2, 4, 8, 16}[size_t(fast_index_)];
 			if (mode_ == 2) speed = -speed;
 		}
+		w.replay_sound.reverse(run && speed<0,now);
 		if (step_) step_ = 0, w.passed_ms += 50;
 		if (!run) {
 			w.time_scale = 0;
@@ -1313,6 +1473,7 @@ public:
 		} else {
 			w.time_scale = speed;
 		}
+		for (Button *button : review_) if (button) button->disabled = run;
 		last_slider_ = slider_;
 		last_paused_ = paused_;
 		prev_dt_ = dt;
@@ -1320,6 +1481,7 @@ public:
 
 private:
 	Ctl *fill_ = nullptr;
+	std::array<Button *,4> review_{};
 	int paused_ = 1, last_paused_ = 1;  // +0x130 (paused at first), +0x134
 	int step_ = 0, ff_ = 0, rewind_ = 0, snapshot_ = 0;
 	float slider_ = 0, last_slider_ = 0, hide_ = 0, prev_dt_ = 0;
@@ -1466,6 +1628,7 @@ public:
 			label->scale(0, 0.4f, 1, 0.45f);
 			auto *arenas = left->add<List>();
 			arenas->st = 0.45f;
+			arenas->controller_checks_only = true;
 			// DE_CLockedContentTokenList::InternalValidate (0x201f0000) and its control generator
 			// 0x201ede00: a check holding IsLocked(0xffff) per visible member, a locked one's name VPU 23 in.
 			arena_descs_.clear();
@@ -1686,6 +1849,7 @@ private:
 		// chosen, over a white-filled child textured with the icon, both filling the button's holder.
 		for (size_t i = 0; i < n; ++i) {
 			auto *b = panel->add<Canvas>();
+			b->controller_action = true;
 			panel->buttons.push_back(b);
 			b->on_paint = [panel, b, i, this](Painter &p) {
 				bool dn = panel->down[i] || (panel->pressed == int(i) && panel->press_over);
@@ -1762,6 +1926,7 @@ void SessionSettings::click_modifier(AppManager &app, ModifierPanel &panel, int 
 	panel.down[size_t(i)] = !panel.down[size_t(i)];
 	if (panel.selected >= 0 && panel.selected != i) panel.down[size_t(panel.selected)] = 0;
 	panel.selected = i;
+	for (auto *button : panel.buttons) button->controller_selected = button == panel.buttons[size_t(i)];
 	chosen_[size_t(cast)] = m;
 	std::string text;
 	if (GameObject *d = app.world.global_object(m)) {
@@ -2041,15 +2206,15 @@ void DescriptionSelector::draw(AppManager &app, std::vector<DrawItem> &out) {
 		out.push_back(n);
 		// The photo (0.1..0.65 down, to 0.58 across) in a down frame.
 		if (de::ObjectRef photo = pilot_photo(app.world.data(), d)) {
-			const float frame[4] = {0.55f, 0.75f, 0.9f, 0.8f};
-			DrawItem f;
-			f.x0 = wx0 - 0.003f, f.x1 = wx0 + 0.58f * w + 0.003f, f.y0 = wy0 + 0.1f * h - 0.004f, f.y1 = wy0 + 0.65f * h + 0.004f;
-			std::copy(frame, frame + 4, f.rgba);
-			out.push_back(f);
-			DrawItem im;
-			im.kind = DrawItem::Image;
-			im.x0 = wx0, im.x1 = wx0 + 0.58f * w, im.y0 = wy0 + 0.1f * h, im.y1 = wy0 + 0.65f * h, im.image = photo;
-			out.push_back(im);
+			const float vw = float(app.view_w), vh = float(app.view_h);
+			const float x0 = wx0 * vw, x1 = (wx0 + .58f * w) * vw;
+			const float y0 = (wy0 + .1f * h) * vh, y1 = (wy0 + .65f * h) * vh;
+			const float bx = vw / 400.f, by = vh / 300.f;
+			// The original Standard GUI supplies black with 70% opacity for the down frame.
+			constexpr Rgba matte{0.f, 0.f, 0.f, .7f};
+			Painter paint(out, vw, vh);
+			paint.bevel_filled(x0 - bx, y0 - by, x1 + bx, y1 + by, bx, by, true, matte);
+			paint.image(photo, x0, y0, x1, y1, theme::kHilite);
 		}
 		auto res = passive_references(app.world.data(), d);
 		if (!res.empty()) app.world.global_object(res[0]);
@@ -2450,6 +2615,7 @@ UIPtr AppManager::main_menu() {
 
 // Its newest-session test (a remote client's session never autopauses) passes for all of ours.
 bool AppManager::autopaused() const {
+	if (waiting_for_local_input) return true;
 	if (!notifications.empty() || (current && current->gui && current->gui->modal())) return true;
 	if (stack.empty() && !current) return false;
 	if (std::any_of(stack.begin(), stack.end(), [](const UIPtr &m) { return m->autopause; })) return true;
@@ -2532,8 +2698,9 @@ AppManager::RenderOptions AppManager::RenderOptions::from_registry(const AppMana
 	};
 	RenderOptions o;
 	o.lights = i("Lighting Enabled", 1), o.reflections = i("Reflections Enabled", 1), o.bump = i("Bump Mapping Enabled", 1);
-	o.glow = i("Glow Enabled", 1), o.high_detail = i("High Quality Geometry Enabled", 1), o.shadows = i("Shadow Type", 0);
-	o.texture = i("Texture Mip Map", 1), o.res_x = i("Resolution X", 800), o.res_y = i("Resolution Y", 600), o.bit_depth = i("Bit Depth", 1);
+	o.glow = i("Glow Enabled", 1), o.high_detail = i("High Quality Geometry Enabled", 1), o.shadows = i("Shadow Type", 3);
+	o.texture = i("Texture Mip Map", 0), o.res_x = i("Resolution X", 800), o.res_y = i("Resolution Y", 600), o.bit_depth = i("Bit Depth", 1);
+	o.borderless = i("Full Screen", 0) != 0;
 	return o;
 }
 
@@ -2542,13 +2709,51 @@ void AppManager::RenderOptions::save(AppManager &app) const {
 	set("Lighting Enabled", lights), set("Reflections Enabled", reflections), set("Bump Mapping Enabled", bump), set("Glow Enabled", glow);
 	set("High Quality Geometry Enabled", high_detail), set("Shadow Type", shadows), set("Texture Mip Map", texture);
 	set("Resolution X", res_x), set("Resolution Y", res_y), set("Bit Depth", bit_depth);
+	set("Full Screen", borderless);
 }
 
-// DE_CRenderer::ApplyUserOptions (Core 0x70183db0): the resolution and bit depth stay as they were.
+void AppManager::load_ultra_video(UltraVideo defaults) {
+	const auto key = "OpenBG\\Video\\Pipeline";
+	const std::string value = registry_string(key);
+	ultra_video = defaults;
+	if (value == "ultra") ultra_video.pipeline = VideoPipeline::Ultra;
+	else if (value == "fast") ultra_video.pipeline = VideoPipeline::Fast;
+	else if (value == "classic") ultra_video.pipeline = VideoPipeline::Classic;
+	for (size_t i = 0; i < ultra_controls.size(); ++i) {
+		const auto &control = ultra_controls[i];
+		const auto value = registry_string(std::string("OpenBG\\Video\\") + control.key);
+		char *end = nullptr;
+		const float f = std::strtof(value.c_str(), &end);
+		if (end != value.c_str() && !*end && std::isfinite(f))
+			ultra_video.values[i] = std::clamp(f, control.lo, control.hi);
+	}
+	if (apply_ultra_video) apply_ultra_video(ultra_video);
+}
+
+void AppManager::save_ultra_video(const UltraVideo &settings) {
+	ultra_video = settings;
+	set_registry_string("OpenBG\\Video\\Pipeline", settings.pipeline == VideoPipeline::Ultra ? "ultra" :
+	                    settings.pipeline == VideoPipeline::Fast ? "fast" : "classic");
+	for (size_t i = 0; i < ultra_controls.size(); ++i)
+		set_registry_string(std::string("OpenBG\\Video\\") + ultra_controls[i].key, std::to_string(settings.values[i]));
+	if (apply_ultra_video) apply_ultra_video(settings);
+}
+
+bool AppManager::apply_video(const RenderOptions &o) {
+	if (o.borderless != render_global.borderless || o.res_x != render_global.res_x || o.res_y != render_global.res_y) {
+		if (!change_window || !change_window(o)) {
+			notify("Video Options", "The display change could not be applied. The current mode is still active.");
+			return false;
+		}
+	}
+	apply_render(o);
+	o.save(*this);
+	return true;
+}
+
 void AppManager::apply_render(const RenderOptions &o) {
-	RenderOptions g = o;
-	g.res_x = render_global.res_x, g.res_y = render_global.res_y, g.bit_depth = render_global.bit_depth;
-	render_global = g;
+	render_global = o;
+	const auto &g = render_global;
 	world.glow_enabled = g.glow != 0;
 	world.lighting_enabled = g.lights != 0;
 	world.reflections_enabled = g.reflections != 0;
@@ -2850,6 +3055,22 @@ UIPtr AppManager::vcr_controls() {
 	return vcr_;
 }
 
+bool AppManager::vcr_input(Vcr action) {
+	if (!world.session || !replaying(world) || next || transition_state || page_finished || !notifications.empty()) return false;
+	if (action == Vcr::Open) {
+		if (current || world.vcr_handle) return false;
+	} else {
+		if (!current || current != vcr_ || !current->activated || current->read_only || !world.vcr_shown) return false;
+		if (action != Vcr::Close) {
+			static_cast<VCRControls &>(*current).transport(world, action);
+			return true;
+		}
+	}
+	// BVCRControls owns creation, dismissal and the clock on return.
+	world.impulses->press("VCR Controls");
+	return true;
+}
+
 UIPtr AppManager::quit_menu() {
 	if (!quit_menu_) quit_menu_ = std::make_shared<QuitMenu>();
 	return quit_menu_;
@@ -3051,6 +3272,14 @@ void AppManager::transition_ui() {
 	set_active(transition, false);
 }
 
+bool AppManager::request_audio_tuner() {
+	if (!extend_audio || next || transition_state || page_finished || !notifications.empty()) return false;
+	auto options=options_menu();
+	if (current!=options) set_next(options,true);
+	audio_tuner_requested_=true;
+	return true;
+}
+
 // UpdateUI (Core 0x201a1720), then DE_COMF2Manager::ObjUpdate's way back to the main menu.
 void AppManager::update() {
 	if (frames_to_wait > 0) {
@@ -3088,6 +3317,11 @@ void AppManager::update() {
 		}
 	}
 	if (!(has_local_session && has_local_session()) && !current && !next && transition_state == 0) set_next(main_menu(), true);
+	if (audio_tuner_requested_ && !next && transition_state==0) {
+		audio_tuner_requested_=false;
+		if (current && current==options_menu_ && current->activated && notifications.empty())
+			static_cast<OptionsMenu *>(current.get())->open_tuner(*this);
+	}
 }
 
 // DE_COMF2Manager::MenuSelect (OMF 0x350151d0).
@@ -3221,6 +3455,7 @@ void AppManager::text(const std::string &t) {
 }
 
 void AppManager::key(int sym, int scancode) {
+	if (replay_review_key && replay_review_key(sym)) return;
 	last_scancode = scancode;
 	world.last_key_press_ms = world.system_ms();
 	// The impulses go first: the robot's pulse reaches its targets before the page's queued click.

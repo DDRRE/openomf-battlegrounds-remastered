@@ -220,6 +220,7 @@ void NetSession::force_clients_to_load() {
 		wr.u32(101);
 		send(p, net::Channel::Reliable, std::move(wr.d));
 		p.status = 2000;
+		p.loading.reset();
 		p.preloaded_status = 0;
 	}
 }
@@ -227,6 +228,7 @@ void NetSession::force_clients_to_load() {
 void NetSession::launch_remote_ui(SessionClient &c, GameObject *ui) {
 	SessionState *s = ui ? session_of_ui(w_, ui) : nullptr;
 	if (!session || !s) return;
+	if (host_choice && host_choice(ui)) return;
 	auto &u = s->ui[ui];
 	for (auto &p : peers_) {
 		if (p.client != top_client(&c)) continue;
@@ -259,6 +261,7 @@ void NetSession::reconnect(Peer &p, SessionClient &c, const std::vector<uint32_t
 	p.client = &c;
 	p.status = 1;
 	p.id_queue = linked;
+	p.loading.reset();
 	p.roster.clear();
 	if (c.ui_manager && w_.object(c.ui_manager->handle) == c.ui_manager) launch_remote_ui(c, c.ui_manager);
 }
@@ -457,6 +460,7 @@ void NetSession::send_roster(Peer &p, const std::string &signature) {
 	}
 	wr.squeezed(p.client ? p.client->net_id : 0);
 	send(p, net::Channel::Reliable, std::move(wr.d));
+	if (p.roster != signature) p.loading.begin(w_.global_ms());
 	p.roster = signature;
 	++rosters;
 }
@@ -722,12 +726,35 @@ float NetSession::quality() const { return std::max(0.01f, (1 - (1 - credit) * (
 // UpdateUnconnectedSessionStateManagers and the pre-load (0x0d, 0x0e): the server names each manager
 // to each client, and sends the newest state of those its pre-load needs (the client's status
 // machine is phase 2: here whenever that state changes).
+// Test-only lifecycle log. IDs can include nulls and concatenated slot numbers.
+static void observe_link(World &w,const char *event,const std::string &id,const char *who,uint32_t server_id=0) {
+	if (!getenv("OPENBG_NET_LIFETIME")) return;
+	static constexpr char hex[]="0123456789abcdef";
+	std::string key;
+	for (unsigned char c:id) {
+		key+=hex[c>>4]; key+=hex[c&15];
+		if (key.size()>=180) break;
+	}
+	fprintf(stderr,"[life] %u %s %s %u %s\n",w.frame(),event,who,server_id,key.c_str());
+}
+
 void NetSession::announce(Peer &p) {
 	if (cfg_.flow) {
+		const uint32_t now = w_.global_ms();
+		if (p.id_queue.empty() && !p.loading.pending(now)) return;
+		auto managers = net_managers(w_);
+		p.loading.resolve(now, [&](const std::string &name) {
+			auto found = std::find_if(managers.rbegin(), managers.rend(),
+			                          [&](const auto &m) { return m.server_id && m.id == name; });
+			if (found == managers.rend()) return false;
+			if (std::find(p.id_queue.begin(), p.id_queue.end(), found->server_id) == p.id_queue.end())
+				p.id_queue.push_back(found->server_id);
+			observe_link(w_, "resolved", name, p.client ? p.client->player_name.c_str() : "?", found->server_id);
+			return true;
+		});
 		if (p.id_queue.empty()) return;
 		Writer links = message(kLink);
 		links.squeezed(uint32_t(p.id_queue.size()));
-		auto managers = net_managers(w_);
 		for (uint32_t id : p.id_queue) {
 			auto it = std::find_if(managers.begin(), managers.end(), [id](const NetManager &m) { return m.server_id == id; });
 			links.squeezed(id);
@@ -905,6 +932,10 @@ void NetSession::receive(Peer &p, const net::Packet &packet) {
 		uint32_t st = r.squeezed();
 		if (!r.ok || !server) break;
 		if (p.status != int(st)) printf("net: %s reports %s (%u)\n", p.client ? p.client->player_name.c_str() : "?", net_status_description(int(st)), st);
+		if (p.status != int(st)) {
+			if (st == 1000) p.loading.begin(w_.global_ms());
+			else p.loading.reset();
+		}
 		p.status = int(st);
 		p.preloaded_status = 0;
 		if (st == 100) p.roster.clear();
@@ -918,6 +949,7 @@ void NetSession::receive(Peer &p, const net::Packet &packet) {
 			if (m.id == id && m.server_id) found = m.server_id;
 		}
 		if (found) {
+			observe_link(w_,"found",id,p.client ? p.client->player_name.c_str() : "?",found);
 			if (std::find(p.id_queue.begin(), p.id_queue.end(), found) == p.id_queue.end()) p.id_queue.push_back(found);
 		} else {
 			// A guest can finish loading a match before the host has made its fighters and arena.
@@ -925,8 +957,17 @@ void NetSession::receive(Peer &p, const net::Packet &packet) {
 			if (cfg_.flow) {
 				SessionClient *client = playing(w_, p.client);
 				SessionState *match = client ? session_of(w_, client->obj) : session;
-				if (!match || !match->watchers_active) break;
+				// A first client can already be watching the scene while
+				// new fighters, stats or arena actors are still being made.
+				// Never turn this early negative lookup into a delayed
+				// delete. Only a fresh request after load may remove it.
+				if (p.loading.defer(id, w_.global_ms())) {
+					observe_link(w_, "deferred", id, p.client ? p.client->player_name.c_str() : "?");
+					break;
+				}
+				if (p.status != 1000 || !match || !match->watchers_active) break;
 			}
+			observe_link(w_,"reject",id,p.client ? p.client->player_name.c_str() : "?");
 			Writer wr = message(kDelete);
 			wr.str(id);
 			send(p, net::Channel::Unreliable, std::move(wr.d));
@@ -942,6 +983,7 @@ void NetSession::receive(Peer &p, const net::Packet &packet) {
 			bool own = false;
 			for (GameObject *o = m.owner; o && !own; o = o->parent) own = locally_controlled(w_, o);
 			if (m.id == id && !m.server_id && !own) {
+				observe_link(w_,"removed",m.id,m.owner->name.c_str());
 				w_.clean_later(m.owner);
 				++deletes;
 				w_.log.push_back("net: the server knows no " + m.owner->name + "; deleted");
@@ -966,6 +1008,7 @@ void NetSession::receive(Peer &p, const net::Packet &packet) {
 		uint32_t id = r.squeezed();
 		if (!r.ok || server) break;
 		if (GameObject *owner = net_owner(w_, id)) {
+			observe_link(w_,"unknown","",owner->name.c_str(),id);
 			w_.clean_later(owner);
 			++deletes;
 		}
@@ -1202,7 +1245,7 @@ void NetSession::send_states(Peer &p, uint32_t now) {
 	};
 	bool visit[5] = {false, false, false, false, true};
 	for (int c = 3; c >= 0; --c) {
-		if (now - class_visit_[c] < kVisit[c]) break;
+		if (now - p.class_visit[c] < kVisit[c]) break;
 		visit[c] = true;
 	}
 	const float q = quality(), a = 0.6f * q + 0.4f;
@@ -1216,7 +1259,13 @@ void NetSession::send_states(Peer &p, uint32_t now) {
 		auto &rec = p.records[m.owner];
 		if (net_take_resend(w_, m.owner)) {
 			if (server) {
-				rec.force = true, rec.acked = -1, rec.index = 0;
+				// This flag belongs to a world manager. Deliver it once to
+				// every sequenced peer, including those visited next frame.
+				for (auto &recipient : peers_) {
+					if (cfg_.flow && recipient.status != 1000) continue;
+					auto &pending = recipient.records[m.owner];
+					pending.force = true, pending.acked = -1, pending.index = 0;
+				}
 			} else {
 				Writer wr = message(kCorrection);
 				wr.squeezed(m.server_id);
@@ -1259,7 +1308,7 @@ void NetSession::send_states(Peer &p, uint32_t now) {
 		if (interval <= when) due.push_back({m.owner, m.server_id, std::move(st), m.urgency});
 	}
 	for (int c = 0; c < 4; ++c) {
-		if (visit[c]) class_visit_[c] = now;
+		if (visit[c]) p.class_visit[c] = now;
 	}
 	if (due.empty()) return;
 	Writer wr = message(kStates);

@@ -1,0 +1,27 @@
+[Unit]
+Description=One Must Fall Battlegrounds match host
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+RuntimeDirectory=openbg
+RuntimeDirectoryMode=0750
+WorkingDirectory=/run/openbg
+Environment=HOME=/run/openbg OPENBG_PROFILE_DIR=/run/openbg OPENBG_NO_MUSIC=1
+EnvironmentFile=-/etc/openbg/match.env
+ExecStart=/usr/local/bin/openbg-host --data /srv/openbg/Data --status-file /run/openbg/status.json --log-format json --drain-seconds 10
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=25
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

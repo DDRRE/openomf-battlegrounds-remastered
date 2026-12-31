@@ -630,6 +630,9 @@ GameObject *new_resource(World &w, GameObject *desc, const de::Guid *model) {
 			m = res.empty() ? de::ObjectRef{} : res[0];
 		}
 		if (!m && refs.size() > 1) m = refs[1];
+		if (getenv("OPENBG_DEBUG_SESSION"))
+			fprintf(stderr, "[session %u] creating %s, paint %s (%s)\n", w.frame(), src.info().name.c_str(),
+			        m ? m.info().name.c_str() : "none", model ? "selected" : "default");
 		GameObject *model = m ? add(m) : nullptr;
 		if (model && model->is("FighterModel")) w.setup_creature_model(model, res);
 	}
@@ -1305,6 +1308,7 @@ void register_session_natives(World &w) {
 		if (!sl) return;
 		sl->creature = c.arg_object(0);
 		if (sl->creature) {
+			state_fighter_owned(c.world, sl->creature, sl->index);
 			if (SessionState *s = S(c); s && !sl->creature->parent) c.world.root_session[sl->creature] = s->obj;
 			// The creature is in the scene now (its controller made, its scripts -- and its
 			// pilot's, HUD's... -- started, the fighter's entry at once as AssureActivated does);
@@ -1565,6 +1569,19 @@ void register_session_natives(World &w) {
 		set_renderer_camera(c.world, c.arg_object(0));
 	});
 	reg("CSession::class CActor Camera()", [S](const NativeContext &c) { c.ret_object(S(c) ? S(c)->camera : nullptr); });
+	// 2.172 Session 0x1100f940 walks this session's slots and returns
+	// the first creature whose IsUserControlled flag is set.
+	reg("CSession::class CActor ActorInFocus()", [](const NativeContext &c) {
+		if (const auto *s = session_of(c.world, c.self())) {
+			for (const auto &slot : s->slots) {
+				if (auto *actor = slot->creature; actor && actor->user_controlled) {
+					c.ret_object(actor);
+					return;
+				}
+			}
+		}
+		c.ret_object(nullptr);
+	});
 	for (const char *k : {"CStandardSession::class CStandardSessionModifier Master()", "CSession::class CSessionModifier Master()"}) {
 		reg(k, [S](const NativeContext &c) {
 			auto *s = S(c);
@@ -1624,14 +1641,21 @@ void register_session_natives(World &w) {
 			if (GameObject *o = c.self()) c.world.relays[o].push_back({c.world.brain_of(c.ex), c.arg<uint32_t>(1)});
 		});
 	}
-	// RemoveEventRelaysCaller (Core 2.123 0x200914a0 actor, 0x201fef30 session): the caller's relays go.
-	for (const char *k : {"CSession::RemoveEventRelays(class CClassExecutorInstance)", "CActor::RemoveEventRelays(class CClassExecutorInstance)"}) {
+	// RemoveEventRelaysCaller (Core 2.172 0x200468c0 for CObject): remove
+	// every relay for the passed executor on this object. The CObject
+	// signature also declares a method, but the stock caller never reads it.
+	for (const char *k : {"CSession::RemoveEventRelays(class CClassExecutorInstance)",
+	                      "CActor::RemoveEventRelays(class CClassExecutorInstance)",
+	                      "CObject::RemoveEventRelays(class CClassExecutorInstance,Method(class CEvent))"}) {
 		reg(k, [](const NativeContext &c) {
-			Brain *b = c.world.brain_of(c.ex);
-			if (GameObject *o = c.self()) {
-				auto &v = c.world.relays[o];
-				v.erase(std::remove_if(v.begin(), v.end(), [b](auto &r) { return r.first == b; }), v.end());
-			}
+			const uint32_t executor = c.arg<uint32_t>(0);
+			if (!executor) return;
+			auto it = c.world.relays.find(c.self());
+			if (it == c.world.relays.end()) return;
+			std::erase_if(it->second, [executor](const auto &relay) {
+				return relay.first && relay.first->inst.handle == executor;
+			});
+			if (it->second.empty()) c.world.relays.erase(it);
 		});
 	}
 
@@ -1640,7 +1664,23 @@ void register_session_natives(World &w) {
 		auto *s = S(c);
 		return s ? s->client_of(c.self()) : nullptr;
 	};
-	reg("CClient::bool IsUserControlled()", [client](const NativeContext &c) { auto *cl = client(c); c.ret_bool(cl && cl->user); });
+	reg("CClient::bool IsUserControlled()", [client](const NativeContext &c) {
+		auto *cl = client(c);
+		// The match scripts ask this client question to count human competitors.
+		// On a dedicated host they are all remote. Slot focus, camera and local
+		// input ownership still use the original local user flag.
+		bool player = cl && cl->user;
+		if (cl && cl->active && !cl->local) {
+			auto *net = net_session(c.world);
+			if (net && net->dedicated) {
+				auto *owner = cl->master ? cl->master : cl;
+				for (auto &p : net->peers()) {
+					if (p.client == owner) player = true;
+				}
+			}
+		}
+		c.ret_bool(player);
+	});
 	// DE_CClient::Ping (Core 0x701f5050): the node's round trip, else the server's last 0x0c (+0x70).
 	reg("CClient::int Ping()", [client](const NativeContext &c) {
 		auto *cl = client(c);

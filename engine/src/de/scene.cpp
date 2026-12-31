@@ -11,6 +11,7 @@
 #include <tuple>
 #include <fstream>
 #include <functional>
+#include <string_view>
 
 namespace de {
 
@@ -144,50 +145,134 @@ MultiStageInfo read_multistage(const ObjectsFile::ObjectData &d) {
 	return out;
 }
 
-// PE resources of type "DEOBJECTS" (named type, numeric ids): each is a whole objects file.
-std::vector<std::vector<uint8_t>> pe_deobjects_resources(const std::vector<uint8_t> &d) {
-	std::vector<std::vector<uint8_t>> out;
-	auto u16 = [&](size_t o) -> uint32_t { return o + 2 <= d.size() ? uint32_t(d[o] | d[o + 1] << 8) : 0; };
-	auto u32 = [&](size_t o) -> uint32_t { return o + 4 <= d.size() ? uint32_t(d[o] | d[o + 1] << 8 | d[o + 2] << 16 | uint32_t(d[o + 3]) << 24) : 0; };
+namespace {
+
+uint32_t u16_at(std::span<const uint8_t> d, size_t o) {
+	return o <= d.size() && d.size() - o >= 2 ? uint32_t(d[o] | d[o + 1] << 8) : 0;
+}
+
+uint32_t u32_at(std::span<const uint8_t> d, size_t o) {
+	return o <= d.size() && d.size() - o >= 4 ? uint32_t(d[o] | d[o + 1] << 8 | d[o + 2] << 16 | uint32_t(d[o + 3]) << 24) : 0;
+}
+
+std::vector<std::span<const uint8_t>> pe_resources(std::span<const uint8_t> d, std::string_view type_name,
+                                                  uint32_t type_id = 0, std::optional<uint32_t> resource_id = {}) {
+	std::vector<std::span<const uint8_t>> out;
+	auto u16 = [&](size_t o) { return u16_at(d, o); };
+	auto u32 = [&](size_t o) { return u32_at(d, o); };
 	if (d.size() < 0x40 || d[0] != 'M' || d[1] != 'Z') return out;
 	size_t pe = u32(0x3c);
-	if (u32(pe) != 0x4550) return out;
+	if (pe > d.size() - 24 || u32(pe) != 0x4550) return out;
 	uint32_t nsec = u16(pe + 6), opt = u16(pe + 20);
 	size_t sec = pe + 24 + opt;
-	uint32_t rsrc = u32(pe + 24 + 96 + 2 * 8);
-	auto offset = [&](uint32_t rva) -> size_t {
+	if (opt < 120 || sec > d.size() || nsec > (d.size() - sec) / 40 || u16(pe + 24) != 0x10b) return out;
+	uint32_t rsrc = u32(pe + 24 + 96 + 2 * 8), resource_bytes = u32(pe + 24 + 96 + 2 * 8 + 4);
+	auto offset = [&](uint32_t rva, size_t size) -> size_t {
 		for (uint32_t i = 0; i < nsec; ++i) {
 			size_t h = sec + i * 40;
-			uint32_t vs = u32(h + 8), va = u32(h + 12), rs = u32(h + 16), ro = u32(h + 20);
-			if (rva >= va && rva < va + std::max(vs, rs)) return ro + (rva - va);
+			uint32_t va = u32(h + 12), rs = u32(h + 16), ro = u32(h + 20);
+			if (rva < va || rva - va >= rs || size > rs - (rva - va)) continue;
+			size_t delta = rva - va;
+			if (ro <= d.size() && delta <= d.size() - ro && size <= d.size() - ro - delta)
+				return size_t(ro) + delta;
 		}
 		return 0;
 	};
-	size_t base = offset(rsrc);
-	if (!rsrc || !base) return out;
-	auto name_of = [&](uint32_t id) {
-		std::string n;
-		if (!(id & 0x80000000)) return n;
-		size_t o = base + (id & 0x7fffffff);
-		for (uint32_t k = 0, len = u16(o); k < len; ++k) n += char(u16(o + 2 + k * 2));
-		return n;
+	size_t base = offset(rsrc, resource_bytes);
+	if (!rsrc || !base || resource_bytes < 16) return out;
+	auto within = [&](size_t o, size_t n) { return o <= resource_bytes && n <= resource_bytes - o; };
+	constexpr uint32_t flag = 0x80000000;
+	auto matches_type = [&](uint32_t id) {
+		if (type_name.empty()) return id == type_id;
+		if (!(id & flag)) return false;
+		size_t o = id & ~flag;
+		if (!within(o, 2) || u16(base + o) != type_name.size() || !within(o + 2, type_name.size() * 2)) return false;
+		for (size_t i = 0; i < type_name.size(); ++i)
+			if (u16(base + o + 2 + i * 2) != uint8_t(type_name[i])) return false;
+		return true;
 	};
-	std::function<void(size_t, int, bool)> walk = [&](size_t dir, int depth, bool wanted) {
-		uint32_t n = u16(base + dir + 12) + u16(base + dir + 14);
-		for (uint32_t k = 0; k < n; ++k) {
-			uint32_t id = u32(base + dir + 16 + k * 8), ent = u32(base + dir + 20 + k * 8);
-			bool w = depth == 0 ? name_of(id) == "DEOBJECTS" : wanted;
-			if (ent & 0x80000000) {
-				walk(ent & 0x7fffffff, depth + 1, w);
-			} else if (w) {
-				uint32_t rva = u32(base + ent), size = u32(base + ent + 4);
-				size_t o = offset(rva);
-				if (o && o + size <= d.size()) out.emplace_back(d.begin() + long(o), d.begin() + long(o + size));
+	auto walk = [&](auto &self, size_t dir, int depth) -> void {
+		if (!within(dir, 16)) return;
+		size_t count = u16(base + dir + 12) + u16(base + dir + 14);
+		size_t start = dir + 16;
+		if (!within(start, count * 8)) return;
+		for (size_t i = 0; i < count; ++i) {
+			uint32_t id = u32(base + start + i * 8), ent = u32(base + start + i * 8 + 4);
+			if (depth == 0 && !matches_type(id)) continue;
+			if (depth == 1 && resource_id && id != *resource_id) continue;
+			if (depth < 2) {
+				if (ent & flag) self(self, ent & ~flag, depth + 1);
+			} else if (!(ent & flag) && within(ent, 16)) {
+				uint32_t size = u32(base + ent + 4);
+				size_t o = offset(u32(base + ent), size);
+				if (o && size) out.push_back(d.subspan(o, size));
 			}
 		}
 	};
-	walk(0, 0, false);
+	walk(walk, 0, 0);
 	return out;
+}
+
+CursorImage cursor_dib(std::span<const uint8_t> bytes) {
+	if (bytes.size() < 44 || u32_at(bytes, 4) != 40 || u16_at(bytes, 16) != 1 || u32_at(bytes, 20)) return {};
+	uint32_t width = u32_at(bytes, 8), height = u32_at(bytes, 12) / 2;
+	uint32_t hot_x = u16_at(bytes, 0), hot_y = u16_at(bytes, 2), bpp = u16_at(bytes, 18);
+	if (!width || width > 256 || !height || height > 256 || u32_at(bytes, 12) != height * 2 ||
+	    hot_x >= width || hot_y >= height || (bpp != 1 && bpp != 4 && bpp != 8 && bpp != 24)) return {};
+	uint32_t colours = u32_at(bytes, 36);
+	if (bpp < 24 && !colours) colours = 1u << bpp;
+	if (colours > (bpp < 24 ? 1u << bpp : 256u)) return {};
+	size_t pixels = 44 + 4 * colours;
+	size_t stride = (width * bpp + 31) / 32 * 4;
+	size_t mask = pixels + stride * height, mask_stride = (width + 31) / 32 * 4;
+	if (mask + mask_stride * height > bytes.size()) return {};
+	CursorImage out{int(width), int(height), int(hot_x), int(hot_y), std::vector<uint8_t>(width * height * 4)};
+	for (uint32_t y = 0; y < height; ++y) {
+		for (uint32_t x = 0; x < width; ++x) {
+			size_t row = height - 1 - y;
+			size_t pixel = pixels + stride * row;
+			if (bpp == 24) {
+				pixel += x * 3;
+			} else {
+				uint32_t bit = x * bpp;
+				uint32_t idx = (bytes[pixel + bit / 8] >> (8 - bpp - bit % 8)) & ((1u << bpp) - 1u);
+				if (idx >= colours) return {};
+				pixel = 44 + idx * 4;
+			}
+			size_t rgba = (y * width + x) * 4;
+			out.rgba[rgba] = bytes[pixel + 2];
+			out.rgba[rgba + 1] = bytes[pixel + 1];
+			out.rgba[rgba + 2] = bytes[pixel];
+			out.rgba[rgba + 3] = bytes[mask + mask_stride * row + x / 8] & (0x80 >> (x % 8)) ? 0 : 255;
+		}
+	}
+	return out;
+}
+
+}  // namespace
+
+std::vector<std::vector<uint8_t>> pe_deobjects_resources(const std::vector<uint8_t> &d) {
+	std::vector<std::vector<uint8_t>> out;
+	for (auto bytes : pe_resources(d, "DEOBJECTS")) out.emplace_back(bytes.begin(), bytes.end());
+	return out;
+}
+
+CursorImage read_game_cursor(const std::filesystem::path &data_dir) {
+	const auto module = read_file(data_dir.parent_path() / "Engine" / "Core.ModuleDLL");
+	// Core's EnsureMouseCursor uses group 111 for the normal arrow on Windows NT.
+	for (auto group : pe_resources(module, {}, 12, 111)) {
+		if (group.size() < 6 || u16_at(group, 0) != 0 || u16_at(group, 2) != 2) continue;
+		size_t count = u16_at(group, 4);
+		if (count > (group.size() - 6) / 14) continue;
+		for (size_t i = 0; i < count; ++i) {
+			uint32_t image_id = u16_at(group, 6 + i * 14 + 12);
+			for (auto bytes : pe_resources(module, {}, 1, image_id)) {
+				CursorImage cursor = cursor_dib(bytes);
+				if (!cursor.rgba.empty()) return cursor;
+			}
+		}
+	}
+	return {};
 }
 
 void World::add(const std::string &stem, std::vector<uint8_t> data, bool overrides) {

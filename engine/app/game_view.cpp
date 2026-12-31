@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -14,62 +15,22 @@
 #include "de/lighting.h"
 #include "game/session.h"
 #include "game/perf.h"
+#ifndef OPENBG_HOST_ONLY
+#include "relit.h"
 #include "gl_util.h"
 #include "scene_lights.h"
+#endif
 
 namespace app {
 
+#ifndef OPENBG_HOST_ONLY
 namespace {
-
-// DE_CPilot::UserDefinedColor (OMF 0x3504c8e0): colour 0 is the pilot's faction's colour (+0x32c,
-// DE_CFaction +0x314, its last contents chunk v1) when it has one; colours 1 and 2 its own.
-std::optional<std::array<std::array<float, 3>, 3>> paint_colours(game::World &world, game::GameObject *fighter) {
-	const game::Pilot *pl = game::pilot_of(fighter);
-	if (!pl) return std::nullopt;
-	auto colours = pl->colours;
-	for (game::GameObject *p = fighter; p; p = p->parent) {
-		if (!p->fighter) continue;
-		for (game::GameObject *ch : p->children) {
-			if (!ch->is("Actor\\Creature\\Pilot") || !ch->faction) continue;
-			game::GameObject *f = world.object(ch->faction);
-			if (!f || !f->file) break;
-			static std::map<std::pair<uint64_t, uint32_t>, std::optional<std::array<float, 3>>> cache;
-			auto key = std::make_pair(f->file->serial(), f->index);
-			if (auto it = cache.find(key); it != cache.end()) {
-				if (it->second) colours[0] = *it->second;
-				break;
-			}
-			auto &slot = cache[key];
-			try {
-				de::Contents c(f->file->object_data(f->file->objects()[f->index]).contents);
-				size_t body = 0;
-				int version = -1;
-				while (c.remaining() > 1) {
-					de::Chunk k = de::begin_chunk(c);
-					if (k.end > c.size() || k.end < c.pos()) break;
-					version = k.version, body = c.pos();
-					c.seek(k.end);
-				}
-				if (version == 1) {
-					c.seek(body);
-					auto v = de::read_embedded_color(c);
-					slot = std::array<float, 3>{v.rgba[0], v.rgba[1], v.rgba[2]};
-					colours[0] = *slot;
-				}
-			} catch (const std::exception &) {
-			}
-			break;
-		}
-		break;
-	}
-	return colours;
-}
 
 // The fighter whose paint filter `filter` is: its pilot's colours and the filter's scaled images.
 std::optional<render::ActorMeshRenderer::LayerImage> filtered(game::World &world, const game::GameObject *filter, const de::ObjectRef &image) {
 	for (game::GameObject *p = filter ? filter->parent : nullptr; p; p = p->parent) {
 		if (!p->fighter) continue;
-		auto paint = paint_colours(world, p);
+		auto paint = game::fighter_paint(world, p);
 		if (!paint) return std::nullopt;
 		return render::ActorMeshRenderer::LayerImage{image, paint, filter->scaled_images, filter->static_images};
 	}
@@ -101,6 +62,7 @@ GameView::images_of(const game::GameObject *o) {
 	};
 }
 
+#endif
 Fighter &setup_fighter(game::World &world, const std::string &name, bool user, bool with_stats) {
 	const de::ObjectsFile *ff = world.data().file(name);
 	if (!ff) {
@@ -129,7 +91,10 @@ Fighter &setup_fighter(game::World &world, const de::ObjectRef &robot, bool user
 	fi.file = ff;
 	fi.index = robot.index;
 	if (int k = de::robot_part(*ff, robot.index, "JoystickInputSequenceGroup"); k >= 0) fi.inputs = game::read_input_bank(*ff, ff->objects()[size_t(k)]);
-	if (auto *common = world.data().file("Fighter")) {
+	// Sequence handles of previously spawned fighters point directly at
+	// these immutable map values. Reloading the bank on a late join
+	// would invalidate every earlier handle, including local input.
+	if (auto *common = world.standard_inputs.empty() ? world.data().file("Fighter") : nullptr) {
 		for (auto &o : common->objects()) {
 			if (o.class_path == "JoystickInputSequenceGroup" && o.name == "StandardInputSequenceBank") {
 				world.standard_inputs = game::read_input_bank(*common, o);
@@ -261,6 +226,7 @@ de::LiveFloat actor_values(const game::World &world, const game::GameObject *o) 
 	};
 }
 
+#ifndef OPENBG_HOST_ONLY
 void GameView::init_gl() {
 	overlay.load(world.data());
 	particles_r.load();
@@ -287,13 +253,14 @@ void GameView::init_gl() {
 		auto it = world.image_filters.find({img.file, img.index});
 		if (it == world.image_filters.end()) return std::nullopt;
 		for (game::GameObject *p = it->second; p; p = p->parent) {
-			if (p->fighter) return paint_colours(world, p);
+			if (p->fighter) return game::fighter_paint(world, p);
 		}
 		return std::nullopt;
 	};
 	gl_ready_ = true;
 }
 
+#endif
 void GameView::wire_session() {
 	world.make_fighter = [this](const de::ObjectRef &actor, const std::string &title) -> game::GameObject * {
 		Fighter &nf = setup_fighter(world, actor, false, false);
@@ -312,6 +279,7 @@ void GameView::wire_session() {
 	};
 }
 
+#ifndef OPENBG_HOST_ONLY
 void GameView::load_arena(const std::string &stem, int environment) {
 	PERF_ZONE("draw.load_arena");
 	arena = stem;
@@ -354,6 +322,7 @@ void GameView::load_renderers() {
 	}
 }
 
+#endif
 de::Transform GameView::ear() const {
 	de::Transform e;
 	if (game::GameObject *sc = scene_camera()) return sc->world();
@@ -373,6 +342,7 @@ de::Transform GameView::ear() const {
 	return e;
 }
 
+#ifndef OPENBG_HOST_ONLY
 void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 	if (!gl_ready_) return;
 	// DE_CRenderer::ApplyOptions (Core 2.123 0x2018ae90): ForceReflections on the session's master description reflects whatever the option.
@@ -400,6 +370,7 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 	fighters.erase(std::remove_if(fighters.begin(), fighters.end(), [this](Fighter *f) { return !world.object(f->actor->handle); }), fighters.end());
 	if (player && std::find(fighters.begin(), fighters.end(), player) == fighters.end()) player = nullptr;
 	{ PERF_ZONE("draw.load_renderers"); load_renderers(); }
+	const bool relighting = !capture_camera && has_arena() && relit::begin(dw, dh, fr, arena_r.has_horizon);
 	glViewport(0, 0, dw, dh);
 	glEnable(GL_DEPTH_TEST);
 	glClearColor(0.62f, 0.55f, 0.45f, 1);
@@ -436,6 +407,22 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 		};
 		cam = find(viewed->actor);
 	}
+	const bool player_camera = cam && !scene_cam && !free_camera && viewed && viewed->actor &&
+	                           viewed->actor->user_controlled && viewed->actor->spawned &&
+	                           !viewed->actor->autoplayed && (!world.session || !world.session->replaying) &&
+	                           !camera_override && !getenv("OPENBG_EYE");
+	const float fight_fov = player_camera && gameplay_view ? relit::fight_fov() : relit::stock_fight_fov;
+	const bool custom_fov = fight_fov != relit::stock_fight_fov;
+	const float aspect = float(dw) / float(dh);
+	const auto fight_projection = [aspect](float *matrix,float fov) {
+		constexpr float radians = 0.017453292f;
+		const float vfov = 2.0f * std::atan(std::tan(0.5f * fov * radians) * 0.75f) / radians;
+		glu::perspective(matrix,vfov,aspect,10.0f,100000.0f);
+	};
+	relit::set_player_view(relighting && player_camera && gameplay_view, arena=="PracticeArena",
+	                       world.frame_ms(), arena=="Desert", arena=="PowerPlant");
+	// Offscreen render targets neither advance nor reset the primary view.
+	if (!capture_camera && !player_camera) { glance.reset(); orbit.reset(); }
 	if (scene_cam) {
 		// The session's camera (the observer, BObserverCamera; the environment's cameras): its own
 		// lens, the field of view horizontal at 4:3 as the fight camera's.
@@ -464,11 +451,26 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 	} else if (cam && viewed->actor->spawned) {
 		auto ct = cam->world();
 		auto f = ct.rotate({0, 0, 1});
-		float vfov = 2.0f * std::atan(std::tan(0.5f * 70.5f * 0.017453292f) * 0.75f) / 0.017453292f;
-		glu::perspective(proj, vfov, float(dw) / float(dh), 10.0f, 100000.0f);
+		fight_projection(proj,fight_fov);
 		float ceye[3] = {ct.t[0], ct.t[1], ct.t[2]};
 		// The CameraActor's own up keeps BFighterCameraMover's rumble roll.
 		auto up = ct.rotate({0, 1, 0});
+		if (player_camera) {
+			// Keep the script-facing projection identical to an unmodified game.
+			auto original_f=f, original_up=up;
+			const auto *actor=viewed->actor;
+			orbit.apply(ceye,f,up,proj,cam->handle,actor->handle,actor->world().t,fighters,
+			            [this](const auto *o){ return shown(o); },arena_r,fr);
+			if (orbit.active()) glance.reset();
+			else glance.apply_view(ceye, f, up, proj[0], cam->handle, actor->handle,
+			                       actor->world().t, arena_r);
+			if (custom_fov || glance.moved() || orbit.active()) {
+				float authored[16], stock_projection[16];
+				glu::look_view(authored,ct.t.data(),original_f.data(),original_up.data());
+				if (custom_fov) fight_projection(stock_projection,relit::stock_fight_fov);
+				glu::mul(screen_vp.data(),custom_fov ? stock_projection : proj,authored);
+			}
+		}
 		glu::look_view(view, ceye, f.data(), up.data());
 		memcpy(eye, ceye, sizeof ceye);
 	} else {
@@ -490,9 +492,25 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 	if (camera_override) camera_override(dw, dh, proj, view, eye);
 	glu::mul(vp, proj, view);
 	memcpy(drawn_vp.data(), vp, sizeof vp);
+	if (glance.trace && !capture_camera && viewed && viewed->actor) {
+		const auto *a = viewed->actor;
+		auto front = a->world().rotate({0,0,1});
+		const auto &in = world.input;
+		unsigned cmd=in.up+2*in.down+4*in.left+8*in.right+16*in.left_punch+32*in.right_punch+
+		             64*in.left_kick+128*in.right_kick+256*in.evade+512*in.jump+1024*in.duck;
+		// A dedicated file keeps network status output from splitting test rows.
+		static const char *log_name=std::getenv("OPENBG_GLANCE_LOG");
+		static const std::unique_ptr<FILE,decltype(&std::fclose)> camera_log(
+			log_name ? std::fopen(log_name,"w") : nullptr,&std::fclose);
+		fprintf(camera_log ? camera_log.get() : stderr,"[glance] %d %u %d %.3f %u %u %u %u %08x %.6f %.6f %.6f %.4f %.4f %.4f %.5f %.5f %.5f\n",
+		        fr,a->handle,int(player_camera),glance.angle(),cmd,a->current_target,a->target_checked,a->target_chosen,
+		        game::crt_rand_state(),front[0],front[1],front[2],eye[0],eye[1],eye[2],-view[2],-view[6],-view[10]);
+	}
 	// CRenderer::ConvertFromWorldToScreen for the HUD: screen fractions (y up), view depth.
 	if (!capture_camera) {
-		memcpy(screen_vp.data(), vp, sizeof vp);
+		if (!custom_fov && !glance.moved() && !orbit.active()) memcpy(screen_vp.data(), vp, sizeof vp);
+		markers.set_view(drawn_vp);
+		if (!player_camera) markers.clear();
 		screen_wide_k = int64_t(dw) * 3 > int64_t(dh) * 4 ? 4.0f * float(dh) / (3.0f * float(dw)) : 1.0f;
 	}
 	if (!world.world_to_screen) {
@@ -505,7 +523,9 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 			float sx = (x / w + 1) / 2;
 			// Wide screens: in the centred 4:3 frame the HUD is laid out in.
 			if (screen_wide_k != 1.0f) sx = 0.5f + (sx - 0.5f) / screen_wide_k;
-			return std::array<float, 3>{sx, (y / w + 1) / 2, w};
+			float sy=(y / w + 1) / 2;
+			markers.add(sx, sy, p);
+			return std::array<float, 3>{sx, sy, w};
 		};
 	}
 	// The frame's lights and their lighting owners (scene_lights.h).
@@ -516,7 +536,8 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 	const bool lighting = world.lighting_enabled || (force && force->bits);
 	if (!lighting) render::g_lighting.lights.clear();  // Preferences\Renderer\Lighting Enabled
 	// The applied Shadow Type (default 0), only with the lights on.
-	const int shadow_type = lighting ? world.shadow_type : 0;
+	const bool cast_default = relit::full_arena_detail() && !world.registry.count("Preferences\\Renderer\\Shadow Type");
+	const int shadow_type = lighting ? (cast_default ? 3 : world.shadow_type) : 0;
 	shadows_r.append(render::g_lighting);
 	const auto &light_owners = frame_lights.owners;
 	// An inherited lighting owner is found once, when the actor's meshes are set up in the scene
@@ -715,8 +736,12 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 				}
 				st.attachments.push_back(as);
 			}
-			if (auto paint = paint_colours(world, a)) fi->renderer.set_paint(*paint);
+			if (auto paint = game::fighter_paint(world, a)) fi->renderer.set_paint(*paint, &actors_r);
+			relit::fighter(&fi->renderer);
+			if (player_camera) orbit.begin(a->handle);
 			{ PERF_ZONE("draw.fighters"); fi->renderer.draw(vp, eye, body, st); }
+			if (player_camera) orbit.end();
+			relit::fighter(nullptr);
 		}
 		render::set_transparent_sink(nullptr);
 		// The robots' shadows from this frame's poses (they project in the next frame's light passes).
@@ -739,35 +764,77 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 		}
 		// The applied Texture Detail (renderer +0x1a0).
 		PERF_ZONE("draw.shadows");
-		shadows_r.update(shadow_type, world.texture_detail, casters, render::g_lighting, view, 70.5f);
+		shadows_r.update(shadow_type, world.texture_detail, casters, render::g_lighting, view, fight_fov);
 	}
 	if (!capture_camera) world.particles->process_trailers();
 	render::set_transparent_sink(nullptr);
 	render::set_top_sink(nullptr);
+	if (relighting) relit::begin_effects();
 	if (!no_particles) { PERF_ZONE("draw.particles"); particles_r.draw(world, vp, view, eye, false, &transparent); }
 	else for (auto &t : transparent) t.draw();
-	overlay.draw_world(world, vp);
-	// The glow layer, added over the scene (OPENBG_NO_GLOW=1 leaves it out).
 	static const bool no_glow = getenv("OPENBG_NO_GLOW") != nullptr;
-	if (!no_glow && world.glow_enabled) {
-		PERF_ZONE("draw.glow");
-		glow_r.begin();
-		// Opaque meshes first, black with depth (DE_CClipVolume::DrawLayer into the glow target), then
-		// the glow passes; moved and run-time actors keep theirs (DE_CShader::GetShader is per mesh).
-		for (bool occluders : {true, false}) {
-			render::set_glow_occluders(occluders);
+	// The victory sequence uses an authored observer camera while Pyros fires
+	// the hand and leg emitters. Those particles still use the stock glow pass.
+	const bool pyros_victory = relighting && scene_cam && world.session && !world.session->replaying &&
+	    std::any_of(fighters.begin(), fighters.end(), [&](const Fighter *fighter) {
+		    const auto *actor = fighter->actor;
+		    if (!actor || !actor->spawned || !shown(actor) || !actor->brain || !actor->brain->exec) return false;
+		    const auto *state = actor->brain->exec->current_state();
+		    return state && state->cm->signature == "BPyros:GroundWinning()";
+	    });
+	const bool particle_glow = !no_particles && ((player_camera && gameplay_view) || pyros_victory);
+	const bool glow = (!relighting || particle_glow) && !no_glow && world.glow_enabled;
+	auto layer = [&](bool occluders, bool specular_only = false) {
+		render::set_glow_occluders(occluders);
+		if (!specular_only) {
 			arena_r.draw_glow(vp, eye);
 			if (!no_actors) actors_r.draw_glow(items, vp, eye);
-			for (auto *fi : fighters) {
-				if (fi->actor->spawned && fi->renderer_loaded && shown(fi->actor)) fi->renderer.draw_glow(vp, eye);
-			}
 		}
-		render::set_glow_occluders(false);
+		for (auto *fi : fighters) {
+			if (fi->actor->spawned && fi->renderer_loaded && shown(fi->actor) &&
+			    (!specular_only || (fi->actor->visible && fi->renderer.has_specular())))
+				fi->renderer.draw_glow(vp, eye, specular_only);
+		}
+	};
+	unsigned source = 0;
+	if (relighting) {
+		if (glow && relit::begin_fighter_source()) {
+			glow_r.begin();
+			layer(true);
+			layer(false, true);
+			source = glow_r.suspend();
+		}
+		relit::ViewIdentity identity;
+		if (player_camera && gameplay_view && world.session && world.session->obj)
+			identity = {this, cam->handle, world.session->obj->handle};
+		relit::resolve(proj, view, eye, arena_r, source, identity);
+	} else overlay.draw_world(world, vp);
+	if (glow) {
+		PERF_ZONE("draw.glow");
+		if (source) glow_r.resume_particles();
+		else {
+			glow_r.begin();
+			layer(true);
+			if (!relighting) layer(false);
+			render::set_glow_occluders(false);
+		}
 		if (!no_particles) particles_r.draw(world, vp, view, eye, true);
-		glow_r.end(dw, dh);
+		glow_r.end(dw, dh, relighting);
 	}
+	if (relighting) overlay.draw_world(world, vp);
 	render::draw_top_layer(top_layer, view);
-	if (!capture_camera) overlay.draw(world, dw, dh);
+	if (!capture_camera) {
+		// The loading page owns the composition until it hands off to the
+		// match. Its side panels must never carry the incoming match HUD.
+		if (loading_gutters) {
+			overlay.loading_gutters(dw, dh);
+		} else {
+			const bool align = player_camera && (custom_fov || relighting || orbit.active() || pad::Glance::moves_camera(glance.mode));
+			overlay.draw(world, dw, dh, align ? &markers : nullptr);
+		}
+		markers.clear();
+	}
 }
 
+#endif
 }  // namespace app

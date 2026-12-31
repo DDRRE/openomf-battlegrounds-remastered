@@ -10,8 +10,8 @@
 //
 // As DirectMusic's IDirectMusicPerformance8::InitAudio sets it up by default, the synthesizer
 // runs at 22050 Hz with 64 voices (plus the 8 extra voices the Microsoft synth keeps for
-// overload); its 16-bit stereo output is resampled linearly to the caller's rate, as
-// DirectSound's software mixer does with a 22 kHz buffer.
+// overload). The studio path retains that instrument clock and uses a wide mix bus,
+// band-limited pitch interpolation and a causal device-rate converter.
 //
 // Units, as in the original: STIME sample counts at the synth rate; VREL volume in 1/100 dB;
 // PREL pitch in cents; PFRACT pitch ratios and VFRACT amplitudes with 12 fractional bits.
@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include "StudioResampler.h"
 
 typedef int64_t STIME;
 typedef int32_t VREL;
@@ -271,7 +272,7 @@ typedef struct DmMsVoice {
 	PFRACT base_pitch, last_pitchfract;
 	int64_t sample_pos;  // 12 fractional bits
 	int64_t loop_start, loop_end, sample_length;
-	bool one_shot;
+	bool one_shot, looped;
 	// The DLS2 filter (dmsynth): Q30 coefficients as last set, and the mono output history.
 	bool filter_on;
 	int32_t filter_k, filter_b1, filter_b2, filter_y1, filter_y2;
@@ -296,6 +297,7 @@ typedef struct DmMsEngine {
 	int16_t* buffer;
 	size_t buffer_len, buffer_cap;
 	double pos;
+	DmStudio* studio;
 } DmMsEngine;
 
 // CVoiceLFO
@@ -476,6 +478,32 @@ static int32_t sample_at(DmMsVoice const* v, int64_t i) {
 	return (uint64_t) i == r->real ? r->pad : 0;
 }
 
+static int32_t studio_note_sample(const DmMsVoice* v, int64_t i) {
+	if (!v->one_shot) {
+		const int64_t lo = v->loop_start >> 12, hi = v->loop_end >> 12;
+		if (i >= hi) i = lo + (i - hi) % (hi - lo);
+		else if (v->looped && i < lo) i = hi - 1 - (lo - 1 - i) % (hi - lo);
+	}
+	return sample_at(v, i);
+}
+
+static float studio_note(const DmMsVoice* v, const DmStudio* studio, unsigned bank, int64_t idx, unsigned frac) {
+	const unsigned p = frac >> 5;
+	const float blend = (frac & 31) * (1.f / 32.f);
+	const float* a = studio->note[bank][p];
+	const float* b = studio->note[bank][p + 1];
+	float sample = 0.f;
+	for (int k = 0; k < DmStudio_NOTE_TAPS; ++k)
+		sample += (a[k] + (b[k] - a[k]) * blend) * studio_note_sample(v, idx + k - (DmStudio_NOTE_TAPS/2 - 1));
+	return sample;
+}
+
+static unsigned studio_bank(const DmStudio* studio, PFRACT pitch) {
+	unsigned bank = 0;
+	while (bank + 1 < DmStudio_BANKS && studio->cutoff[bank] * pitch > 4096.) ++bank;
+	return bank;
+}
+
 // dmsynth FUN_77489d80: the coefficients for the channel's CC74 now, linear between columns.
 static void DmMsVoice_filterCoefficients(DmMsVoice const* v, int32_t* k, int32_t* b1, int32_t* b2) {
 	DmMsArticulation const* a = &v->region->art;
@@ -495,7 +523,8 @@ static void DmMsVoice_filterCoefficients(DmMsVoice const* v, int32_t* k, int32_t
 
 // CDigitalAudio::Mix16 / Mix8 (the C path): linear interpolation, the volumes and pitch stepped
 // every `period` samples. Returns the samples mixed (fewer when a one-shot ends or a loop wraps).
-static uint32_t DmMsVoice_mixSamples(DmMsVoice* v, int16_t* buf, uint32_t len, uint32_t period, VFRACT dlv, VFRACT drv,
+static uint32_t DmMsVoice_mixSamples(DmMsVoice* v, int16_t* buf, float* wide, const DmStudio* studio,
+                                     uint32_t len, uint32_t period, VFRACT dlv, VFRACT drv,
                                      PFRACT dp, int32_t const* dfilter, int64_t end, int64_t loop_len) {
 	uint32_t inc = period;
 	int64_t pos = v->sample_pos;
@@ -504,16 +533,20 @@ static uint32_t DmMsVoice_mixSamples(DmMsVoice* v, int16_t* buf, uint32_t len, u
 	PFRACT pfract = pitch << 8;
 	VFRACT lfract = lvol << 8, rfract = rvol << 8;
 	bool eight = v->region->eight_bit;
+	unsigned bank = studio ? studio_bank(studio, pitch) : 0;
 	uint32_t i = 0;
 	for (; i < len; ++i) {
 		if (pos >= end) {
-			if (loop_len) pos -= loop_len;
-			else break;
+			if (loop_len) {
+				pos -= loop_len;
+				v->looped = true;
+			} else break;
 		}
 		if (--inc == 0) {
 			inc = period;
 			pfract += dp;
 			pitch = pfract >> 8;
+			if (studio) bank = studio_bank(studio, pitch);
 			lfract += dlv;
 			lvol = lfract >> 8;
 			rfract += drv;
@@ -525,13 +558,26 @@ static uint32_t DmMsVoice_mixSamples(DmMsVoice* v, int16_t* buf, uint32_t len, u
 		int64_t idx = pos >> 12;
 		int32_t frac = (int32_t) (pos & 0xFFF);
 		pos += pitch;
-		int32_t a = sample_at(v, idx);
-		int32_t m = ((sample_at(v, idx + 1) - a) * frac) >> 12;
-		m += a;
+		float signal = 0.f;
+		int32_t m = 0;
+		if (studio) {
+			signal = studio_note(v, studio, bank, idx, (unsigned)frac);
+			if (v->filter_on) m = (int32_t)lrintf(signal);
+		} else {
+			int32_t a = sample_at(v, idx);
+			m = a + (((sample_at(v, idx + 1) - a) * frac) >> 12);
+		}
 		if (v->filter_on) {  // dmsynth FUN_77491c20: after the interpolation, before the volume
 			int64_t acc = (int64_t) m * v->filter_k - (int64_t) v->filter_y2 * v->filter_b2 + (int64_t) v->filter_y1 * v->filter_b1;
 			v->filter_y2 = v->filter_y1;
 			v->filter_y1 = m = (int32_t) (acc >> 30);
+		}
+		if (studio) {
+			if (v->filter_on) signal = (float)m;
+			const float scale = eight ? (1.f / 524288.f) : (1.f / 134217728.f);
+			wide[i * 2] += signal * lvol * scale;
+			wide[i * 2 + 1] += signal * rvol * scale;
+			continue;
 		}
 		int32_t l = m * lvol, r = m * rvol;
 		l >>= eight ? 5 : 13;  // the signal bumps up to 15 bits
@@ -545,7 +591,7 @@ static uint32_t DmMsVoice_mixSamples(DmMsVoice* v, int16_t* buf, uint32_t len, u
 }
 
 // CDigitalAudio::Mix
-static bool DmMsVoice_mixAudio(DmMsVoice* v, int16_t* buf, uint32_t len, VREL lvol, VREL rvol, PREL pitch) {
+static bool DmMsVoice_mixAudio(DmMsVoice* v, int16_t* buf, float* wide, const DmStudio* studio, uint32_t len, VREL lvol, VREL rvol, PREL pitch) {
 	if (len == 0) {  // instant attack
 		if (v->filter_on) DmMsVoice_filterCoefficients(v, &v->filter_k, &v->filter_b1, &v->filter_b2);
 		v->last_pitchfract = (PFRACT) (((int64_t) v->base_pitch * prel_to_pfract(pitch)) >> 12);
@@ -600,7 +646,8 @@ static bool DmMsVoice_mixAudio(DmMsVoice* v, int16_t* buf, uint32_t len, VREL lv
 			loop_len = v->loop_end - v->loop_start;
 			if (loop_len <= new_pitch) return false;
 		}
-		uint32_t done = DmMsVoice_mixSamples(v, buf + start * 2, len, period, dl, dr, dp, dfilter, end, loop_len);
+		uint32_t done = DmMsVoice_mixSamples(v, buf ? buf + start * 2 : NULL, wide ? wide + start * 2 : NULL,
+		                                    studio, len, period, dl, dr, dp, dfilter, end, loop_len);
 		if (v->one_shot) {
 			if (done < len) return false;
 			break;
@@ -609,6 +656,7 @@ static bool DmMsVoice_mixAudio(DmMsVoice* v, int16_t* buf, uint32_t len, VREL lv
 		start += done;
 		len -= done;
 		v->sample_pos -= v->loop_end - v->loop_start;
+		v->looped = true;
 	}
 	v->last_lvfract = nl;
 	v->last_rvfract = nr;
@@ -734,14 +782,14 @@ static bool DmMsVoice_start(DmMsEngine* e, DmMsVoice* v, DmMsRegion const* r, ST
 		VREL l, rr;
 		DmMsVoice_newVolume(e, v, t, &l, &rr);
 		if (v->mix_time > e->max_span) v->mix_time = e->max_span;
-		DmMsVoice_mixAudio(v, NULL, 0, l, rr, p);
+		DmMsVoice_mixAudio(v, NULL, NULL, e->studio, 0, l, rr, p);
 	}
 	v->volume = 0;
 	return true;
 }
 
 // CVoice::Mix: control points every mix_time samples (at most 50 ms), the audio between.
-static void DmMsVoice_mix(DmMsEngine* e, DmMsVoice* v, int16_t* buf, STIME start, STIME end) {
+static void DmMsVoice_mix(DmMsEngine* e, DmMsVoice* v, int16_t* buf, float* wide, STIME start, STIME end) {
 	bool in_use = true, full = true;
 	STIME end_mix = start;
 	STIME start_mix = v->start < start ? start : v->start;
@@ -758,7 +806,9 @@ static void DmMsVoice_mix(DmMsEngine* e, DmMsVoice* v, int16_t* buf, STIME start
 		VREL l, r;
 		DmMsVoice_newVolume(e, v, end_mix, &l, &r);
 		if (DmMsVoiceEg_inRelease(&v->volume_eg, end_mix) && v->volume < DmMs_PERCEIVED_MIN_VOLUME) in_use = false;
-		full = DmMsVoice_mixAudio(v, buf + (start_mix - start) * 2, (uint32_t) (end_mix - start_mix), l, r, p);
+		const size_t at = (size_t)(start_mix - start) * 2;
+		full = DmMsVoice_mixAudio(v, buf ? buf + at : NULL, wide ? wide + at : NULL, e->studio,
+		                          (uint32_t)(end_mix - start_mix), l, r, p);
 		start_mix = end_mix;
 	}
 	v->in_use = in_use && full;
@@ -1022,6 +1072,9 @@ void DmSynth_init(DmSynth* slf, uint32_t sample_rate) {
 	if (e) {
 		memset(e, 0, sizeof *e);
 		e->max_span = (DmMs_SAMPLE_RATE + 19) / 20;  // 50 ms
+		const char* quality = getenv("OPENBG_SRC");
+		if (sample_rate >= DmMs_SAMPLE_RATE && quality && strcmp(quality, "studio") == 0)
+			e->studio = studio_create(sample_rate, DmMs_SAMPLE_RATE);
 	}
 	slf->engine = e;
 }
@@ -1043,6 +1096,7 @@ void DmSynth_free(DmSynth* slf) {
 		Dm_free(e->instruments);
 		Dm_free(e->waves);
 		Dm_free(e->buffer);
+		Dm_free(e->studio);
 		Dm_free(e);
 	}
 	Dm_free(slf->channels);
@@ -1331,7 +1385,7 @@ static void DmMsEngine_mix(DmMsEngine* e, int16_t* out, uint32_t frames) {
 	DmMsEngine_stealNotes(e, end);
 	for (DmMsVoice *v = e->in_use, *next; v; v = next) {
 		next = v->next;
-		DmMsVoice_mix(e, v, out, e->time, end);
+		DmMsVoice_mix(e, v, out, NULL, e->time, end);
 		if (!v->in_use) DmMsEngine_unqueue(e, v);
 	}
 	for (uint32_t i = 0; i < frames * 2; ++i) {  // FinishMix: double, clamped
@@ -1381,12 +1435,69 @@ static void DmMs_src_init(void) {
 	}
 }
 
+static void studio_mix(DmMsEngine* e, float* out, uint32_t frames) {
+	memset(out, 0, sizeof(float) * 2 * frames);
+	const STIME end = e->time + frames;
+	DmMsEngine_stealNotes(e, end);
+	for (DmMsVoice *v = e->in_use, *next; v; v = next) {
+		next = v->next;
+		DmMsVoice_mix(e, v, NULL, out, e->time, end);
+		if (!v->in_use) DmMsEngine_unqueue(e, v);
+	}
+	e->time = end;
+}
+
+static void studio_render(DmSynth* slf, DmMsEngine* e, void* buf, size_t frames, int channels, DmRenderOptions fmt) {
+	DmStudio* s = e->studio;
+	const uint32_t rate = slf->rate;
+	for (size_t start = 0; start < frames;) {
+		const unsigned n = (unsigned)(frames - start > DmStudio_CHUNK ? DmStudio_CHUNK : frames - start);
+		const unsigned needed = DmStudio_OUT_TAPS + (s->phase + (n - 1) * DmMs_SAMPLE_RATE) / rate;
+		if (needed > s->history)
+			studio_mix(e, s->bus + s->history * 2, needed - s->history);
+		uint32_t time = s->phase;
+		for (unsigned f = 0; f < n; ++f, time += DmMs_SAMPLE_RATE) {
+			const float* source = s->bus + 2 * (time / rate);
+			const uint64_t phase = (uint64_t)(time % rate) * DmStudio_PHASES;
+			const float blend = (float)(phase % rate) / rate;
+			const float* row = s->output[phase / rate];
+			const float* next = s->output[phase / rate + 1];
+			float l = 0.f, r = 0.f;
+			for (unsigned k = 0; k < DmStudio_OUT_TAPS; ++k) {
+				const float gain = row[k] + (next[k] - row[k]) * blend;
+				l += gain * source[k * 2];
+				r += gain * source[k * 2 + 1];
+			}
+			l *= slf->volume;
+			r *= slf->volume;
+			if (channels == 1) l = .5f * (l + r);
+			const size_t i = (start + f) * channels;
+			if (fmt & DmRender_FLOAT) {
+				((float*)buf)[i] = l;
+				if (channels == 2) ((float*)buf)[i + 1] = r;
+			} else {
+				((int16_t*)buf)[i] = (int16_t)lrintf(fminf(1.f, fmaxf(-1.f, l)) * 32767.f);
+				if (channels == 2) ((int16_t*)buf)[i + 1] = (int16_t)lrintf(fminf(1.f, fmaxf(-1.f, r)) * 32767.f);
+			}
+		}
+		const unsigned drop = time / rate;
+		s->history = needed - drop;
+		memmove(s->bus, s->bus + drop * 2, s->history * 2 * sizeof(float));
+		s->phase = time % rate;
+		start += n;
+	}
+}
+
 size_t DmSynth_render(DmSynth* slf, void* buf, size_t len, DmRenderOptions fmt) {
 	int channels = (fmt & DmRender_STEREO) ? 2 : 1;
 	size_t frames = len / (size_t) channels;
 	size_t bytes = fmt & DmRender_FLOAT ? len * 4 : len * 2;
 	DmMsEngine* e = engine_of(slf);
 	if (e == NULL || frames == 0) {
+		return bytes;
+	}
+		if (e->studio) {
+		studio_render(slf, e, buf, frames, channels, fmt);
 		return bytes;
 	}
 	double step = (double) DmMs_SAMPLE_RATE / (double) slf->rate;
