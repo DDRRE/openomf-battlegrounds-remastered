@@ -1624,14 +1624,21 @@ void register_session_natives(World &w) {
 			if (GameObject *o = c.self()) c.world.relays[o].push_back({c.world.brain_of(c.ex), c.arg<uint32_t>(1)});
 		});
 	}
-	// RemoveEventRelaysCaller (Core 2.123 0x200914a0 actor, 0x201fef30 session): the caller's relays go.
-	for (const char *k : {"CSession::RemoveEventRelays(class CClassExecutorInstance)", "CActor::RemoveEventRelays(class CClassExecutorInstance)"}) {
+	// RemoveEventRelaysCaller (Core 2.172 0x200468c0 for CObject): remove
+	// every relay for the passed executor on this object. The CObject
+	// signature also declares a method, but the stock caller never reads it.
+	for (const char *k : {"CSession::RemoveEventRelays(class CClassExecutorInstance)",
+	                      "CActor::RemoveEventRelays(class CClassExecutorInstance)",
+	                      "CObject::RemoveEventRelays(class CClassExecutorInstance,Method(class CEvent))"}) {
 		reg(k, [](const NativeContext &c) {
-			Brain *b = c.world.brain_of(c.ex);
-			if (GameObject *o = c.self()) {
-				auto &v = c.world.relays[o];
-				v.erase(std::remove_if(v.begin(), v.end(), [b](auto &r) { return r.first == b; }), v.end());
-			}
+			const uint32_t executor = c.arg<uint32_t>(0);
+			if (!executor) return;
+			auto it = c.world.relays.find(c.self());
+			if (it == c.world.relays.end()) return;
+			std::erase_if(it->second, [executor](const auto &relay) {
+				return relay.first && relay.first->inst.handle == executor;
+			});
+			if (it->second.empty()) c.world.relays.erase(it);
 		});
 	}
 
