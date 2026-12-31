@@ -124,6 +124,12 @@ bool replaying(World &w);
 bool replay_net_format(World &w);
 // The replay's recorded end (scene ms), 0 when not replaying.
 uint32_t replay_end_ms(World &w);
+
+// The slider targets scene milliseconds. TemporalUpdate applies the session
+// speed to the wall-clock delta, including when seeking backwards.
+inline double replay_seek_delta(double length, double fraction, double position, double scale) {
+	return scale > 0. ? (length * fraction - position) / scale : 0.;
+}
 void forget_replay_objects(World &w);
 
 }  // namespace game
