@@ -1,0 +1,84 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: openbg-match
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: openbg-match
+  template:
+    metadata:
+      labels:
+        app: openbg-match
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 25
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: match
+          image: openbg-match:local
+          imagePullPolicy: Never
+          ports:
+            - name: match
+              containerPort: 2002
+              protocol: UDP
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: installation
+              mountPath: /game
+              readOnly: true
+            - name: state
+              mountPath: /run/openbg
+          startupProbe:
+            exec:
+              command: ["/usr/bin/openbg-host","--probe","ready","--status-file","/run/openbg/status.json"]
+            periodSeconds: 3
+            timeoutSeconds: 2
+            failureThreshold: 60
+          livenessProbe:
+            exec:
+              command: ["/usr/bin/openbg-host","--probe","live","--status-file","/run/openbg/status.json"]
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command: ["/usr/bin/openbg-host","--probe","ready","--status-file","/run/openbg/status.json"]
+            periodSeconds: 3
+            timeoutSeconds: 2
+      volumes:
+        - name: installation
+          persistentVolumeClaim:
+            claimName: openbg-game
+            readOnly: true
+        - name: state
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: openbg-match
+spec:
+  type: ClusterIP
+  selector:
+    app: openbg-match
+  ports:
+    - protocol: UDP
+      port: 2002
+      targetPort: match
+      name: match

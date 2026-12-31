@@ -1,0 +1,29 @@
+services:
+  match:
+    image: openbg-match:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    pull_policy: never
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /run/openbg:rw,uid=65532,gid=65532,mode=0750,size=16m
+    volumes:
+      - type: bind
+        source: "${OMFBG_ROOT:?Set OMFBG_ROOT to the game directory containing Data and Engine}"
+        target: /game
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - "${OPENBG_PUBLISH_IP:-127.0.0.1}:${OPENBG_PUBLISH_PORT:-2002}:2002/udp"
+    stop_grace_period: 25s
+    healthcheck:
+      test: ["CMD", "/usr/bin/openbg-host", "--probe", "ready", "--status-file", "/run/openbg/status.json"]
+      interval: 5s
+      timeout: 3s
+      start_period: 90s
+      retries: 3
