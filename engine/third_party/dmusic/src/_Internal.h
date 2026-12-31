@@ -562,6 +562,7 @@ struct DmPerformance {
 	double tempo;
 	DmMessage_Chord chord;
 	DmTimeSignature time_signature;
+	double time_fraction;
 };
 
 /// \brief Allocate \p len bytes on the heap.

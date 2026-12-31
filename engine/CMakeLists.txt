@@ -37,6 +37,10 @@ set_target_properties(dmusic PROPERTIES C_STANDARD 11)
 target_include_directories(dmusic PUBLIC third_party/dmusic/include PRIVATE third_party/dmusic/src)
 target_compile_definitions(dmusic PUBLIC DM_STATIC=1 PRIVATE DM_BUILD=1)
 target_compile_options(dmusic PRIVATE -w)
+if(UNIX AND NOT APPLE)
+	# The C test executable does not get libm from the C++ linker driver.
+	target_link_libraries(dmusic PRIVATE m)
+endif()
 if(MINGW)
 	# MinGW declares gmtime_r (used by dmusic's logger) only for POSIX thread-safe functions.
 	target_compile_definitions(dmusic PRIVATE _POSIX_THREAD_SAFE_FUNCTIONS=200112L)
@@ -177,6 +181,10 @@ find_package(ZLIB REQUIRED)
 target_link_libraries(deobj-dump PRIVATE vm ZLIB::ZLIB)
 
 enable_testing()
+add_executable(music-clock-tests tests/music_clock.c)
+target_include_directories(music-clock-tests PRIVATE third_party/dmusic/src)
+target_link_libraries(music-clock-tests PRIVATE dmusic)
+add_test(NAME music-clock COMMAND music-clock-tests)
 add_executable(de-tests tests/de_tests.cpp)
 target_link_libraries(de-tests PRIVATE vm)
 # The transport on localhost, no game data needed.
