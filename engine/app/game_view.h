@@ -18,6 +18,8 @@
 #include "overlay.h"
 #include "particles_gl.h"
 #include "render.h"
+#include "fight_look.h"
+#include "projected_markers.h"
 #include "shadows.h"
 
 namespace app {
@@ -87,6 +89,8 @@ public:
 	std::function<void(int dw, int dh, float *proj, float *view, float *eye)> camera_override;
 	std::array<float, 16> drawn_vp{};  // the last draw's view-projection
 
+	FighterLook glance;
+	render::ProjectedMarkers markers;
 	render::ArenaRenderer arena_r;
 	render::OverlayRenderer overlay;
 	render::ParticleRenderer particles_r;

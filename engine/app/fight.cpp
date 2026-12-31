@@ -17,6 +17,12 @@
 // stand-in pilot. Headless mode prints what the brains do, the session's on-screen messages
 // and which natives are still missing. Drag to orbit the camera, scroll to zoom, Esc to quit.
 #include <SDL.h>
+#include "gamepad.h"
+#include "pad_driver.h"
+#include "play_controls.h"
+#include "desktop_capture.h"
+#include "pad_capture.h"
+#include "pad_stick_moves.h"
 #include <chrono>
 #include <cstdlib>
 
@@ -809,6 +815,7 @@ int main(int argc, char **argv) {
 			return 0;
 		}
 
+		pad::select_driver();
 		SDL_Init(SDL_INIT_VIDEO);
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
@@ -828,6 +835,8 @@ int main(int argc, char **argv) {
 			glu::offscreen(W, H);
 		}
 
+		view.glance.start();
+		pad::StickMoves stick_moves;
 		view.free_camera = free_camera;
 		view.init_gl();
 		view.load_arena(arena);
@@ -840,6 +849,12 @@ int main(int argc, char **argv) {
 		}
 		float &yaw = view.yaw, &pitch = view.pitch, &distance = view.distance;
 		bool &dragging = view.dragging;
+		pad::Capture capture_pad(shot!=nullptr);
+		pad::Capture capture_two(shot!=nullptr,"OPENBG_PAD2_CAPTURE");
+		play::Capture desktop_capture(shot!=nullptr);
+		bool scripted_input=capture_pad.enabled() || capture_two.enabled() || desktop_capture.enabled();
+		pad::Gamepad controller(!shot || scripted_input,shot ? &pad::Capture::only_virtual : nullptr);
+		play::Controls desk(!shot || scripted_input);
 		bool running = true;
 		int fr = 0;
 		double accum = 0;
@@ -848,9 +863,15 @@ int main(int argc, char **argv) {
 		Uint64 last = SDL_GetPerformanceCounter();
 		while (running) {
 			SDL_Event e;
+			capture_pad.step(fr);
+			capture_two.step(fr);
+			desktop_capture.step(fr);
 			while (SDL_PollEvent(&e)) {
+				if (view.glance.key(e)) continue;
+				controller.event(e);
+				if (desk.route(e,controller,true,false,false,[]{ return false; })) continue;
 				if (e.type == SDL_QUIT || (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE)) running = false;
-				if (e.type == SDL_MOUSEBUTTONDOWN) dragging = true;
+				if (e.type == SDL_MOUSEBUTTONDOWN && (!desk.modern() || e.button.button==SDL_BUTTON_MIDDLE)) dragging = true;
 				if (e.type == SDL_MOUSEBUTTONUP) dragging = false;
 				if (e.type == SDL_MOUSEMOTION && dragging) {
 					yaw += e.motion.xrel * 0.01f;
@@ -858,8 +879,11 @@ int main(int argc, char **argv) {
 				}
 				if (e.type == SDL_MOUSEWHEEL) distance *= e.wheel.y > 0 ? 0.9f : 1.1f;
 			}
+			desk.after_events(controller);
+			if (controller.waiting()) dragging=false;
 			// Keyboard -> controller.
-			if (!shot) {
+			world.input={};
+			if (!shot && !desk.modern() && !desk.controls_locked()) {
 				const Uint8 *k = SDL_GetKeyboardState(nullptr);
 				world.input.up = k[SDL_SCANCODE_UP];
 				world.input.down = k[SDL_SCANCODE_DOWN];
@@ -894,12 +918,23 @@ int main(int argc, char **argv) {
 				if (fr == spawn_frame) {
 					spawn_all(floor0);
 				}
-				if (shot) {
-					apply_holds(fr);
+				desk.tick(frame_ms,true);
+				if (shot) apply_holds(fr);
+				if (!shot || scripted_input) {
+					if (desk.modern() || desk.controls_locked()) desk.apply(world.input);
+					auto input = controller.sample();
+					// This player has no pause screen. Require Back + Start to leave.
+					if (input.exit_fight) break;
+					const auto desktop = world.input;
+					controller.merge(input, world.input);
+					stick_moves.apply(!watch && !controller.waiting() && view.glance.mode==pad::Glance::Mode::Evade,
+					                  fighters,input,controller,frame_ms,desktop,world.input);
+					view.glance.sample(!watch && !free_camera && !controller.waiting() ? pad::look(input, &controller.bindings) : pad::Look{},frame_ms,controller.owner_epoch());
+					desk.end_frame();
 				}
-				pilot_tick();
+				if (!controller.waiting()) pilot_tick();
 				const auto tick_start = std::chrono::steady_clock::now();
-				world.tick(frame_ms);
+				if (!controller.waiting()) world.tick(frame_ms);
 				frame_cpu_ms[0] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tick_start).count();
 				print_texts(fr);
 				++fr;
@@ -928,6 +963,8 @@ int main(int argc, char **argv) {
 			if (!shot) SDL_GL_GetDrawableSize(win, &dw, &dh);
 			const auto draw_start = std::chrono::steady_clock::now();
 			view.draw(dw, dh, fr, shot != nullptr);
+			if (!watch && !free_camera && !desk.diagnostic() && !controller.waiting()) view.glance.draw(view.overlay,dw,dh);
+			desk.draw(view.overlay,controller,world.input,dw,dh,false);
 			if (memory_every) {
 				glFinish();
 				frame_cpu_ms[1] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - draw_start).count();
@@ -968,6 +1005,9 @@ int main(int argc, char **argv) {
 		}
 		print_report(world);
 		SDL_GL_DeleteContext(ctx);
+		capture_two.detach();
+		capture_pad.detach();
+		controller.stop();
 		SDL_DestroyWindow(win);
 		SDL_Quit();
 	} catch (const std::exception &e) {

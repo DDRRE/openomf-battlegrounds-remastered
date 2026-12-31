@@ -293,14 +293,26 @@ target_link_libraries(openbg-brain PRIVATE vm)
 # A registry with everything unlocked, for playtesters (tools/unlock_all.cpp).
 add_executable(openbg-unlock-all tools/unlock_all.cpp)
 target_link_libraries(openbg-unlock-all PRIVATE game)
-add_executable(openbg-fight app/fight.cpp app/game_view.cpp app/scene_lights.cpp
+add_executable(openbg-fight app/fight.cpp app/gamepad.cpp app/game_view.cpp app/scene_lights.cpp
 	app/shadows.cpp app/render.cpp app/overlay.cpp app/particles_gl.cpp app/audio.cpp app/music_player.cpp app/glow.cpp)
 target_link_libraries(openbg-fight PRIVATE game dmusic ${OPENBG_SDL_LIBS} OpenGL::GL ZLIB::ZLIB)
+add_executable(gamepad-tests tests/gamepad_tests.cpp app/gamepad.cpp app/pad_menu.cpp)
+target_include_directories(gamepad-tests PRIVATE app)
+target_link_libraries(gamepad-tests PRIVATE game ${OPENBG_SDL_LIBS})
+add_test(NAME gamepad-tests COMMAND gamepad-tests)
+set_tests_properties(gamepad-tests PROPERTIES SKIP_RETURN_CODE 77)
+if(EXISTS "${OPENBG_DATA_DIR}/Fighter.DEObjects" AND EXISTS "${OPENBG_DATA_DIR}/Jaguar.DEObjects")
+	add_test(NAME gamepad-moves COMMAND gamepad-tests "${OPENBG_DATA_DIR}")
+	set_tests_properties(gamepad-moves PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 add_executable(openbg-net app/net_harness.cpp app/game_view.cpp app/scene_lights.cpp
 	app/shadows.cpp app/render.cpp app/overlay.cpp app/particles_gl.cpp app/audio.cpp app/music_player.cpp app/glow.cpp)
 target_link_libraries(openbg-net PRIVATE game dmusic ${OPENBG_SDL_LIBS} OpenGL::GL ZLIB::ZLIB)
-add_executable(openbg app/frontend.cpp app/game_view.cpp app/scene_lights.cpp
+add_executable(openbg app/frontend.cpp app/gamepad.cpp app/pad_menu.cpp app/game_view.cpp app/scene_lights.cpp
 	app/shadows.cpp app/render.cpp app/overlay.cpp app/particles_gl.cpp app/audio.cpp app/music_player.cpp app/glow.cpp)
+foreach(player openbg openbg-fight)
+	target_sources(${player} PRIVATE app/play_controls.cpp)
+endforeach()
 target_link_libraries(openbg PRIVATE game dmusic ${OPENBG_SDL_LIBS} OpenGL::GL ZLIB::ZLIB)
 # The content editor (openbg-editor): Dear ImGui's docking branch (MIT, v1.93.1) on SDL2 + OpenGL 4.1, with
 # Inter, JetBrains Mono (SIL OFL 1.1) and Lucide icons (ISC) from third_party/fonts built in.

@@ -436,6 +436,11 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 		};
 		cam = find(viewed->actor);
 	}
+	const bool player_camera = cam && !scene_cam && !free_camera && viewed && viewed->actor &&
+	                           viewed->actor->user_controlled && viewed->actor->spawned &&
+	                           !viewed->actor->autoplayed && (!world.session || !world.session->replaying) &&
+	                           !camera_override && !getenv("OPENBG_EYE");
+	if (!capture_camera && !player_camera) glance.reset();
 	if (scene_cam) {
 		// The session's camera (the observer, BObserverCamera; the environment's cameras): its own
 		// lens, the field of view horizontal at 4:3 as the fight camera's.
@@ -469,6 +474,18 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 		float ceye[3] = {ct.t[0], ct.t[1], ct.t[2]};
 		// The CameraActor's own up keeps BFighterCameraMover's rumble roll.
 		auto up = ct.rotate({0, 1, 0});
+		if (player_camera) {
+			// Keep the script-facing projection identical to an unmodified game.
+			auto original_f=f, original_up=up;
+			const auto *actor=viewed->actor;
+			glance.apply_view(ceye, f, up, proj[0], cam->handle, actor->handle,
+			                       actor->world().t, arena_r);
+			if (glance.moved()) {
+				float authored[16];
+				glu::look_view(authored,ct.t.data(),original_f.data(),original_up.data());
+				glu::mul(screen_vp.data(), proj, authored);
+			}
+		}
 		glu::look_view(view, ceye, f.data(), up.data());
 		memcpy(eye, ceye, sizeof ceye);
 	} else {
@@ -492,7 +509,9 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 	memcpy(drawn_vp.data(), vp, sizeof vp);
 	// CRenderer::ConvertFromWorldToScreen for the HUD: screen fractions (y up), view depth.
 	if (!capture_camera) {
-		memcpy(screen_vp.data(), vp, sizeof vp);
+		if (!glance.moved()) memcpy(screen_vp.data(), vp, sizeof vp);
+		markers.set_view(drawn_vp);
+		if (!player_camera) markers.clear();
 		screen_wide_k = int64_t(dw) * 3 > int64_t(dh) * 4 ? 4.0f * float(dh) / (3.0f * float(dw)) : 1.0f;
 	}
 	if (!world.world_to_screen) {
@@ -505,7 +524,9 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 			float sx = (x / w + 1) / 2;
 			// Wide screens: in the centred 4:3 frame the HUD is laid out in.
 			if (screen_wide_k != 1.0f) sx = 0.5f + (sx - 0.5f) / screen_wide_k;
-			return std::array<float, 3>{sx, (y / w + 1) / 2, w};
+			float sy=(y / w + 1) / 2;
+			markers.add(sx, sy, p);
+			return std::array<float, 3>{sx, sy, w};
 		};
 	}
 	// The frame's lights and their lighting owners (scene_lights.h).
@@ -767,7 +788,10 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 		glow_r.end(dw, dh);
 	}
 	render::draw_top_layer(top_layer, view);
-	if (!capture_camera) overlay.draw(world, dw, dh);
+	if (!capture_camera) {
+		overlay.draw(world,dw,dh,player_camera && pad::Glance::moves_camera(glance.mode) ? &markers : nullptr);
+		markers.clear();
+	}
 }
 
 }  // namespace app
