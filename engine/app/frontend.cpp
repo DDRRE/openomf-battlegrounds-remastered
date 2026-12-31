@@ -52,6 +52,7 @@
 #include "game/ui.h"
 #include "audio.h"
 #include "game_view.h"
+#include "replay_review.h"
 #include "gl_util.h"
 #include "gl_window.h"
 #include "overlay.h"
@@ -901,12 +902,32 @@ int main(int argc, char **argv) {
 		de::Transform listener;
 		listener.t = {0.5f, 0.5f / aspect, cam_d};
 
+		app::ReplayReview review;
+		auto review_session = [&]() -> uint32_t {
+			if (!game::replaying(world)) return 0;
+			const auto *s = game::replay_session(world);
+			return s && s->obj ? s->obj->handle : 0;
+		};
+		auto review_paused = [&] {
+			return world.vcr_shown && world.time_scale==0.f && app.notifications.empty();
+		};
+		app.replay_review = [&](int action) {
+			const unsigned session = review_session();
+			const bool paused = review_paused();
+			review.sync(session,paused);
+			if (session && paused) review.request(action);
+		};
+		app.replay_review_key = [&](int sym) {
+			return review_paused() && review.key(sym);
+		};
 		bool running = true, ui_begun = false;
 		double accum = 0;
 		Uint64 last = SDL_GetPerformanceCounter(), last_render = last;
 		for (int fr = 0; running;) {
 			SDL_Event e;
 			while (SDL_PollEvent(&e)) {
+				if (e.type==SDL_KEYUP && review.release(e.key.keysym.sym)) continue;
+				if (e.type==SDL_KEYDOWN && e.key.repeat && review.holding(e.key.keysym.sym)) continue;
 				if (e.type == SDL_QUIT) {
 					// The window was closed (its close button, Alt+F4, or Windows asked): say so, so a quit
 					// is not taken for a crash.
@@ -943,7 +964,7 @@ int main(int argc, char **argv) {
 					app.snapshot_requested = true;
 					fprintf(stderr, "[capture] F9 at frame %u: the lights, effects and glow passes of frame %u follow\n", world.frame(), world.capture_frame);
 				}
-				if (e.type == SDL_KEYDOWN) app.key(int(e.key.keysym.sym), int(e.key.keysym.scancode));
+				if (e.type == SDL_KEYDOWN && !(e.key.repeat && review.showing())) app.key(int(e.key.keysym.sym), int(e.key.keysym.scancode));
 				if (e.type == SDL_TEXTINPUT) app.text(e.text.text);
 				if (e.type == SDL_MOUSEWHEEL) app.wheel(e.wheel.y);
 			}
@@ -1097,6 +1118,10 @@ int main(int argc, char **argv) {
 				game_shown = view.has_arena();
 			}
 			test_switches(fr);
+			const uint32_t reviewing = review_session();
+			review.sync(reviewing, game_shown && review_paused());
+			if (game_shown && reviewing && review_paused())
+				review.capture(dw,dh,unsigned(std::max(0.f,world.scene_ms())));
 			// The frame's captures (CRenderTargetImage::Capture): the scene from each camera into
 			// its image's 256 x 256 target.
 			for (auto &[img, cam_handle] : world.capture_requests) {
@@ -1288,6 +1313,8 @@ int main(int argc, char **argv) {
 				draw_items(items);
 			}
 			glViewport(0, 0, dw, dh);
+			if (game_shown && reviewing && review_paused())
+				review.draw(overlay,dw,dh);
 			// The VCR's Snapshot (TakeScreenShot): the drawn frame, saved to the Pictures folder.
 			if (app.snapshot_requested) {
 				app.snapshot_requested = false;
@@ -1338,6 +1365,9 @@ int main(int argc, char **argv) {
 			}
 			SDL_GL_SwapWindow(win);
 		}
+		app.replay_review = {};
+		app.replay_review_key = {};
+		review.shutdown();
 		SDL_GL_DeleteContext(ctx);
 		SDL_DestroyWindow(win);
 		SDL_Quit();
