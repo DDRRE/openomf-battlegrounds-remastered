@@ -25,6 +25,7 @@
 #include "de/anim.h"
 #include "de/objects_file.h"
 #include "de/scene.h"
+#include "de/value.h"
 #include "vm/executor.h"
 #include "vm/script.h"
 
@@ -827,6 +828,9 @@ public:
 	// parent a script took it away from (detached_from), at most 64 steps. A destroyed holder's value
 	// objects are gone: 0. No holder: nullopt (the data's value).
 	std::optional<float> held_value(const GameObject *from, const de::ObjectRef &r) const;
+	// Resolve script-written colours on the actor copy that owns each referenced value.
+	void set_rgba_value(const GameObject *holder, const std::string &name, std::array<float, 4> rgba);
+	std::optional<de::ColorValue> bound_colour(const GameObject *from, const de::ColorValue &colour) const;
 	ObjectValue *object_value(GameObject *o, const std::string &name);       // ... or the data's Value\\* child
 	ObjectValue *value_if_any(GameObject *o, const std::string &name);       // object_value, adding no entry when there is none
 	std::string instance_class(uint32_t instance) const {
@@ -1101,6 +1105,7 @@ private:
 	uint64_t scene_objects_epoch_ = 0, affectors_epoch_ = 0, walk_plan_epoch_ = 0;
 	bool scene_objects_ready_ = false, affectors_ready_ = false;
 	std::vector<GameObject *> scene_objects_cache_, affectors_cache_;
+	std::map<const GameObject *, std::map<std::string, std::array<float, 4>>> instance_colours_;
 	std::shared_ptr<const WalkPlan> walk_plan_;
 	std::vector<GameObject *> make_scene_objects();
 	std::vector<GameObject *> make_affectors();

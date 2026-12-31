@@ -69,6 +69,58 @@ void test_primary_colour(game::World &w) {
 	w.destroy(faction);
 }
 
+void test_instance_colour(game::World &w) {
+	static const int file_tag = 0;
+	const auto *file = reinterpret_cast<const de::ObjectsFile *>(&file_tag);
+	auto *left = w.create_child(nullptr, "Left", "Actor");
+	auto *right = w.create_child(nullptr, "Right", "Actor");
+	for (auto *holder : {left, right}) {
+		auto *value = w.create_child(holder, "TeamColor", "Value\\RGBA");
+		value->file = file;
+		value->index = 7;
+	}
+	de::ColorValue beam;
+	beam.color = std::make_shared<de::ColorValue>();
+	beam.color->object = {file, 7};
+	beam.alpha = std::make_shared<de::FloatValue>();
+	beam.alpha->value = 0.25f;
+	auto *detached = w.create_child(nullptr, "Beam", "Actor");
+	detached->detached_from = left;
+
+	static vm::ScriptClass cls = [] {
+		vm::ScriptClass script;
+		script.code.classes.push_back({"CObject", 0});
+		script.code.intrinsics.push_back({0, "SetRGBAValue(string,class CColorRGBA)"});
+		return script;
+	}();
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cls = &cls;
+	method.cm = &compiled;
+	vm::Instance instance{};
+	auto &mem = w.memory();
+	vm::Executor exec(mem, w, instance, 4096);
+	exec.start(method);
+	const uint32_t args = mem.alloc(12);
+	const uint32_t input = mem.alloc(16);
+	mem.set<uint32_t>(args, left->handle);
+	mem.set<uint32_t>(args + 4, w.string("TeamColor"));
+	mem.set<uint32_t>(args + 8, input);
+	mem.set<float>(input, 0.25f);
+	mem.set<float>(input + 4, 0.5f);
+	mem.set<float>(input + 8, 1.f);
+	mem.set<float>(input + 12, 0.5f);
+	w.intrinsic(exec, 0, args);
+	const auto changed = w.bound_colour(detached, beam);
+	check(changed && changed->eval(0) == std::array{0.25f, 0.5f, 1.f, 0.125f}, "instance colour keeps the authored alpha modulator through detachment");
+	check(!w.bound_colour(right, beam), "instance colour does not leak to a copy of the same data value");
+	check(beam.eval(0) == std::array{1.f, 1.f, 1.f, 0.25f}, "instance colour does not mutate the cached source");
+	w.destroy(left);
+	check(!w.bound_colour(detached, beam), "instance colour is discarded with its holder");
+	w.destroy(detached);
+	w.destroy(right);
+}
+
 void test_held_value(game::World &w) {
 	// A stand-in for the data file: held_value only compares file and index.
 	static const int file_tag = 0;
@@ -520,6 +572,7 @@ int main() {
 	{
 		game::World w(dir);
 		test_primary_colour(w);
+		test_instance_colour(w);
 	}
 	{
 		game::World w(dir);

@@ -82,7 +82,8 @@ FrameLights collect_lights(game::World &world, int fr, const std::function<bool(
 			// back to the data's value and left the explosion lit for good.
 			de::LiveFloat live = [&world, aff](const de::ObjectRef &r) { return world.held_value(aff, r); };
 			// DE_CLight::Color: the timeless GetValue (a ModulatedRGBA's time member is always 0), rgb times alpha.
-			auto col = info.colour.eval(0, live);
+			const auto bound = world.bound_colour(aff, info.colour);
+			auto col = (bound ? *bound : info.colour).eval(0, live);
 			l.colour = {col[0] * col[3], col[1] * col[3], col[2] * col[3]};
 			l.intensity = info.intensity;
 			l.mask = info.mask();
