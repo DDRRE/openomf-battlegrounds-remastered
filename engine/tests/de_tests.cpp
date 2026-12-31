@@ -1,6 +1,5 @@
 // Data-layer tests against the original game files. Usage: de-tests <Data dir>
 #include <algorithm>
-#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -18,6 +17,7 @@
 #include "de/md5.h"
 #include "de/objects_file.h"
 #include "de/scene.h"
+#include "stock_inventory.h"
 #include "vm/disasm.h"
 #include "vm/executor.h"
 #include "vm/script.h"
@@ -323,21 +323,9 @@ static void test_all_files(const std::filesystem::path &dir) {
 		}
 	}
 	printf("meshes: %zu (%zu vertices, %zu triangles, %zu without geometry)\n", meshes, verts, tris, no_geometry);
-	struct Inventory {
-		const char *build;
-		size_t meshes, obsolete, classes, objects;
-	};
-	Inventory expected = v2123 ? Inventory{"2123", 966, 36, 255, 28337}
-	                           : Inventory{"2090", 966, 38, 249, 28115};
-	// The later builds also have GetHitBitsParent. Their stock Fighter archives
-	// identify the fixture without deriving the expected counts from test output.
-	constexpr std::array<uint8_t, 16> fighter_2151 = {0xad, 0xa8, 0x1f, 0x91, 0x6f, 0x2d, 0xab, 0xb5,
-	                                                0x4f, 0x91, 0xe8, 0xac, 0xd4, 0xcb, 0x42, 0x22};
-	constexpr std::array<uint8_t, 16> fighter_2172 = {0xe5, 0xb2, 0x80, 0xfe, 0x10, 0x9d, 0xa4, 0x6b,
-	                                                0xc2, 0xef, 0x37, 0x65, 0x3f, 0xc7, 0x28, 0xd6};
-	const auto fighter = de::md5(read_file(dir / "Fighter.DEObjects"));
-	if (fighter == fighter_2151) expected = {"2151", 1001, 36, 258, 28555};
-	else if (fighter == fighter_2172) expected = {"2172", 1001, 36, 258, 28611};
+	stock::Inventory expected = stock::inventory(dir);
+	// Preserve the existing disc check. Only the archive reader tests 2.090.
+	if (!v2123) expected = {"2090", 28115, 966, 38, 249, 0, 0, 0, 0, 0};
 	printf("inventory: stock build %s\n", expected.build);
 	CHECK(meshes == expected.meshes);
 	CHECK(obsolete == expected.obsolete);
