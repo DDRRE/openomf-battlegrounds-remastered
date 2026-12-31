@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "game/bone_channels.h"
+#include "../app/frame_pacing.h"
 #include "game/native_math.h"
 
 namespace {
@@ -41,6 +42,27 @@ std::vector<int> walk(int order, int n, int count) {
 }  // namespace
 
 int main() {
+	{
+		for (const unsigned refresh : {60u,120u,144u,240u}) {
+			double pending=0.;
+			uint32_t simulated=0;
+			for (unsigned i=0;i<refresh;++i) {
+				pending+=1000./refresh;
+				const auto step=app::take_frame_ms(pending,1,100);
+				check(step>0,"a refresh interval was skipped");
+				simulated+=step;
+			}
+			check(std::abs(simulated+pending-1000.)<1.e-8,"fractional time was lost");
+		}
+		double pending=8.5;
+		check(app::take_frame_ms(pending,20,100)==0 && pending==8.5,"offscreen cadence changed");
+		pending+=12.25;
+		check(app::take_frame_ms(pending,20,100)==20 && pending==.75,"offscreen remainder was lost");
+		pending=125.5;
+		check(app::take_frame_ms(pending,1,100)==100 && pending==0.,"local catch-up was unbounded");
+		pending=255.5;
+		check(app::take_frame_ms(pending,1,250)==250 && pending==0.,"network catch-up was unbounded");
+	}
 	// RaiseToPower through __ftol.
 	check(game::ftol(std::pow(2.0, 3.0)) == 8, "ftol: 2^3 = 8");
 	check(game::ftol(-2.7) == -2 && game::ftol(2.7) == 2, "ftol truncates towards zero");
