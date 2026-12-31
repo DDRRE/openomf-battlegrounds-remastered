@@ -1379,8 +1379,12 @@ void Gui::user_information(const std::string &title, const std::string &text, co
 	float widest = min_w;
 	for (auto &l : lines) widest = std::max(widest, text_width(l, f));
 	float text_bottom = 10 + row * float(lines.size());
+	const float footer = vy(60);
 	float w = 2 * vx(4) + icon_w + 10 + widest;
-	float h = std::max(180.0f, 2 * vy(4) + vy(30) + vy(60) + text_bottom + 5);
+	// The center-aligned icon needs its own minimum content height.
+	// A short message must not let it straddle the body and title bar.
+	const float content = std::max(text_bottom + 5, icon ? vy(72) : 0.f);
+	float h = std::max(180.0f, 2 * (vy(4) + vy(3)) + vy(30) + footer + content);
 	Dialog *d = open_dialog(title.empty() ? "User Information" : title, w, h);
 	auto finish = [this, d, done = std::move(done)] {
 		close(d);
@@ -1397,7 +1401,7 @@ void Gui::user_information(const std::string &title, const std::string &text, co
 	panel->set_fill({theme::kWindowBack.r, theme::kWindowBack.g, theme::kWindowBack.b, 0.7f});
 	if (icon) {
 		Ctl *column = panel->add<Ctl>();
-		column->from_left = 0, column->len_x = icon_w, column->from_bottom = vy(60);
+		column->from_left = 0, column->len_x = icon_w, column->from_bottom = footer;
 		auto *image = column->add<Canvas>();
 		image->len_x = vx(64), image->len_y = vy(64), image->align = 6;
 		image->on_paint = [image, icon](Painter &p) { p.image(icon, image->x0, image->y0, image->x1, image->y1, {1, 1, 1, 0.8f}); };
@@ -1406,9 +1410,9 @@ void Gui::user_information(const std::string &title, const std::string &text, co
 		auto *t = panel->add<Text>(lines[i], f, theme::kText, 4);
 		t->from_top = 10 + row * float(i), t->len_y = row, t->from_left = icon_w;
 	}
-	// The strip's length is VPU of the icon column's already converted VPU 60 (2.123 Core 0x200f8b57).
+	// Reserve the same height when laying out the text, icon and button.
 	Ctl *strip = panel->add<Ctl>();
-	strip->from_bottom = 0, strip->len_y = vy(vy(60));
+	strip->from_bottom = 0, strip->len_y = footer;
 	auto *box = strip->add<ButtonOverlay>();
 	box->len_y = vy(38), box->from_right = vx(10), box->len_x = vx(120), box->align = 2;
 	auto *ok = box->add<Button>("OK", Button::Push, vy(15));
