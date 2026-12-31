@@ -774,20 +774,17 @@ private:
 		};
 	}
 
-	// DE_CVideoPanelRobot: a copy of the user's render options (CRenderOptions) behind the
-	// controls, written back each pre-draw; Apply (enabled while they differ from what is
-	// applied) applies them, all but the resolution and bit depth, which wait for the next start.
+	// Keep edits local until Apply. The desktop mode uses the current display's resolution.
 	void video(AppManager &app, Gui &g) {
 		Ctl *body = panel(g, "Video Options");
 		struct State {
 			AppManager::RenderOptions o;
+			AppManager::RenderOptions applied;
 			int res = 0;
 			std::vector<std::pair<int, int>> modes;
-			bool apply = false;
-			Button *apply_button = nullptr;
 		};
 		auto st = std::make_shared<State>();
-		st->o = AppManager::RenderOptions::from_registry(app);
+		st->o = st->applied = app.render_global;
 		st->modes = app.resolutions;
 		if (st->modes.empty()) st->modes = {{640, 480}, {800, 600}, {1024, 768}, {1280, 960}, {1600, 1200}};
 		if (std::find(st->modes.begin(), st->modes.end(), std::pair{st->o.res_x, st->o.res_y}) == st->modes.end()) {
@@ -801,40 +798,34 @@ private:
 			if (st->modes[i] == std::pair{st->o.res_x, st->o.res_y}) st->res = int(i);
 		}
 		auto *column = body->add<Stack>();
+		auto *mode = combo(g, column, "Display mode", {"Windowed", "Borderless Fullscreen"}, &st->o.borderless, 0.44f);
+		mode->disabled = !app.change_window;
+		auto *size = combo(g, column, "Window size", names, &st->res, 0.44f);
+		size->disabled = !app.change_window || st->o.borderless != 0;
 		check(g, column, "Lights", &st->o.lights);
 		check(g, column, "Reflections", &st->o.reflections);
 		check(g, column, "Glow", &st->o.glow);
 		check(g, column, "Bump Mapping", &st->o.bump);
 		check(g, column, "High Detail Geometry", &st->o.high_detail);
 		combo(g, column, "Shadows", {"None", "Low Quality", "Medium Quality", "High Quality"}, &st->o.shadows, 0.35f);
-		combo(g, column, "BitsPerPixel", {"16 BPP", "32 BPP"}, &st->o.bit_depth, 0.5f);
-		combo(g, column, "Resolutions", names, &st->res, 0.5f);
 		combo(g, column, "Texture Detail", {"High Quality", "Medium Quality", "Low Quality"}, &st->o.texture, 0.5f);
 		auto *apply = column->add<Button>("Apply", Button::Push);
-		apply->len_y = 30;
-		apply->scale(0.3f, 0, 0.7f, 1);
+		apply->len_y = g.vy(29);
+		apply->scale(.29f, .08f, .71f, 1.f);
 		apply->disabled = true;
-		apply->on_click = [st] { st->apply = true; };
-		st->apply_button = apply;
-		// ProcessPreDraw (0x3505eef0).
-		on_update_ = [&app, st] {
-			if (st->res >= 0 && size_t(st->res) < st->modes.size()) st->o.res_x = st->modes[size_t(st->res)].first, st->o.res_y = st->modes[size_t(st->res)].second;
-			static bool told = false;
-			const AppManager::RenderOptions &started = app.render_started;
-			if (!told && (st->o.res_x != started.res_x || st->o.res_y != started.res_y || st->o.bit_depth != started.bit_depth)) {
-				told = true;
-				app.notify("Video Options", "Resolution and bit depth changes will take effect next time you start the game.");
-			}
-			st->o.save(app);
-			const AppManager::RenderOptions &now = app.render_global;
-			bool same = st->o.shadows == now.shadows && st->o.texture == now.texture && st->o.lights == now.lights &&
-			            st->o.reflections == now.reflections && st->o.glow == now.glow && st->o.bump == now.bump && st->o.high_detail == now.high_detail;
-			st->apply_button->disabled = same;
-			if (!same && st->apply) {
-				st->apply = false;
-				app.apply_render(st->o);
-			}
+		apply->on_click = [&app, st, mode] {
+			if (app.apply_video(st->o)) mode->gui.set_focus(mode);
 		};
+		auto update = [&app, st, size, apply] {
+			if (st->applied.borderless != app.render_global.borderless)
+				st->o.borderless = app.render_global.borderless;
+			st->applied = app.render_global;
+			if (st->res >= 0 && size_t(st->res) < st->modes.size())
+				std::tie(st->o.res_x, st->o.res_y) = st->modes[size_t(st->res)];
+			size->disabled = !app.change_window || st->o.borderless != 0;
+			apply->disabled = st->o == app.render_global;
+		};
+		on_update_ = update;
 	}
 
 	// DE_CGameplayPanelRobot (0x3505b170) and its DE_CAutoPopulateListRobot (0x3505d7b0): a pilot
@@ -2534,6 +2525,7 @@ AppManager::RenderOptions AppManager::RenderOptions::from_registry(const AppMana
 	o.lights = i("Lighting Enabled", 1), o.reflections = i("Reflections Enabled", 1), o.bump = i("Bump Mapping Enabled", 1);
 	o.glow = i("Glow Enabled", 1), o.high_detail = i("High Quality Geometry Enabled", 1), o.shadows = i("Shadow Type", 0);
 	o.texture = i("Texture Mip Map", 1), o.res_x = i("Resolution X", 800), o.res_y = i("Resolution Y", 600), o.bit_depth = i("Bit Depth", 1);
+	o.borderless = i("Full Screen", 0) != 0;
 	return o;
 }
 
@@ -2542,13 +2534,24 @@ void AppManager::RenderOptions::save(AppManager &app) const {
 	set("Lighting Enabled", lights), set("Reflections Enabled", reflections), set("Bump Mapping Enabled", bump), set("Glow Enabled", glow);
 	set("High Quality Geometry Enabled", high_detail), set("Shadow Type", shadows), set("Texture Mip Map", texture);
 	set("Resolution X", res_x), set("Resolution Y", res_y), set("Bit Depth", bit_depth);
+	set("Full Screen", borderless);
 }
 
-// DE_CRenderer::ApplyUserOptions (Core 0x70183db0): the resolution and bit depth stay as they were.
+bool AppManager::apply_video(const RenderOptions &o) {
+	if (o.borderless != render_global.borderless || o.res_x != render_global.res_x || o.res_y != render_global.res_y) {
+		if (!change_window || !change_window(o)) {
+			notify("Video Options", "The display change could not be applied. The current mode is still active.");
+			return false;
+		}
+	}
+	apply_render(o);
+	o.save(*this);
+	return true;
+}
+
 void AppManager::apply_render(const RenderOptions &o) {
-	RenderOptions g = o;
-	g.res_x = render_global.res_x, g.res_y = render_global.res_y, g.bit_depth = render_global.bit_depth;
-	render_global = g;
+	render_global = o;
+	const auto &g = render_global;
 	world.glow_enabled = g.glow != 0;
 	world.lighting_enabled = g.lights != 0;
 	world.reflections_enabled = g.reflections != 0;

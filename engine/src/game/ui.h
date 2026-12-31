@@ -372,11 +372,14 @@ public:
 	// CRenderOptions: the user's (the registry), those applied, those the run started with.
 	struct RenderOptions {
 		int lights = 1, reflections = 1, bump = 1, glow = 1, high_detail = 1, shadows = 0, texture = 1;
-		int res_x = 800, res_y = 600, bit_depth = 1;
+		int res_x = 800, res_y = 600, bit_depth = 1, borderless = 0;
+		bool operator==(const RenderOptions &) const = default;
 		static RenderOptions from_registry(const AppManager &app);
 		void save(AppManager &app) const;
 	};
 	RenderOptions render_global, render_started;
+	std::function<bool(const RenderOptions &)> change_window;
+	bool apply_video(const RenderOptions &o);
 	void apply_render(const RenderOptions &o);
 
 	// PageTransitionBusy (Core 0x7019b8f0): the transition actor answers in INT1.

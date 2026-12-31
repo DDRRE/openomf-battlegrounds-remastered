@@ -4,6 +4,7 @@
 #include <cstring>
 #include <filesystem>
 
+#include "game/ui.h"
 #include "game/runtime.h"
 
 namespace {
@@ -139,6 +140,24 @@ void test_scene_lists(game::World &w) {
 	check(walked == 0, "scene lists: walk_affectors no longer meets it");
 }
 
+void test_video_settings() {
+	game::World world(std::filesystem::temp_directory_path(), [](const std::string &) { return false; });
+	game::ui::AppManager app(world);
+	const auto before = app.render_global;
+	auto mode = before;
+	mode.borderless = 1;
+	mode.res_x = 1440;
+	mode.res_y = 810;
+	app.change_window = [](const auto &) { return false; };
+	check(!app.apply_video(mode) && app.render_global == before, "failed display change leaves old mode intact");
+	int changes = 0;
+	app.change_window = [&](const auto &) { ++changes; return true; };
+	check(app.apply_video(mode) && app.render_global == mode, "accepted borderless change");
+	check(game::ui::AppManager::RenderOptions::from_registry(app) == mode, "display options round trip");
+	mode.glow = !mode.glow;
+	check(app.apply_video(mode) && changes == 1, "changing lights leaves the window alone");
+}
+
 }  // namespace
 
 int main() {
@@ -149,6 +168,7 @@ int main() {
 		test_held_value(w);
 		test_instance_reuse(w);
 		test_scene_lists(w);
+		test_video_settings();
 	}
 	printf("%s (%d failures)\n", failures ? "FAIL" : "OK", failures);
 	return failures != 0;
