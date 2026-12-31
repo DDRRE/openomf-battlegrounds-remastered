@@ -990,6 +990,7 @@ int main(int argc, char **argv) {
 				if (e.type==SDL_KEYDOWN && e.key.repeat && review.holding(e.key.keysym.sym)) continue;
 				if (app.change_window && (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) && app::fullscreen_shortcut(e.key)) {
 					if (e.type == SDL_KEYDOWN && !e.key.repeat) {
+						if (app.current && app.current->gui) app.current->gui->controller_popup_key(SDLK_ESCAPE);
 						auto mode = app.render_global;
 						mode.borderless = !app::borderless(win);
 						app.apply_video(mode);
