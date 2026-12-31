@@ -8,6 +8,7 @@
 
 #include "de/paint_texture_key.h"
 #include "game/bone_channels.h"
+#include "game/replay.h"
 #include "game/native_math.h"
 
 namespace {
@@ -59,6 +60,12 @@ int main() {
 		check(key != de::paint_texture_key(7, 4, paint, another_scaled, statics), "a different scaled source changes the key");
 	}
 
+	using game::replay_seek_delta;
+	check(replay_seek_delta(3000, .75, 750, 1.5) == 1000, "Turbo slider advances in scene time");
+	check(replay_seek_delta(3000, .25, 2250, 1.5) == -1000, "Turbo slider reverses in scene time");
+	check(replay_seek_delta(3000, .5, 0, 1) == 1500, "normal speed unchanged");
+	check(replay_seek_delta(3000, .25, 0, .5) == 1500, "slow replay");
+	check(replay_seek_delta(3000, 1, 0, 0) == 0, "inactive clock stays parked");
 	// RaiseToPower through __ftol.
 	check(game::ftol(std::pow(2.0, 3.0)) == 8, "ftol: 2^3 = 8");
 	check(game::ftol(-2.7) == -2 && game::ftol(2.7) == 2, "ftol truncates towards zero");
