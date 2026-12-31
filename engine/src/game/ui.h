@@ -91,6 +91,8 @@ public:
 	std::function<void(AppManager &)> on_begin;
 
 	std::vector<Control> controls;
+	// Non-owning. The Options page clears these when its Audio panel closes.
+	std::vector<Ctl *> audio_rows;
 	// The page's 3D controls (built by setup_controls, gone when it deactivates).
 	std::unique_ptr<Gui> gui;
 
@@ -103,6 +105,7 @@ public:
 	// Input the page takes before its buttons: `what` 0 move, 1 press, 2 release, 3 double click.
 	virtual bool mouse(AppManager &, float, float, int) { return false; }
 	virtual bool key(AppManager &, int) { return false; }
+	virtual const Control *open_tab() const { return nullptr; }
 	virtual void wheel(AppManager &, int) {}
 	virtual void text(AppManager &, const std::string &) {}
 	virtual void shown(AppManager &) {}
@@ -236,6 +239,7 @@ public:
 	bool page_finished = false;  // +0x78
 	bool auto_select_mode = false;  // +0x7c
 	bool quit_requested = false;  // g_QuiteOnNextUpdate
+	bool waiting_for_local_input = false;  // A local controller handoff behaves like a modal prompt.
 
 	// Sessions, as the app manager sees them.
 	std::function<bool()> has_local_session;
@@ -255,6 +259,8 @@ public:
 	UIPtr options_menu();
 	UIPtr recordings_menu();
 	UIPtr vcr_controls();
+	enum class Vcr { Open, Close, PlayPause, Step, Earlier, Later };
+	bool vcr_input(Vcr action);
 	// TakeScreenShot: the app saves the next drawn frame.
 	bool snapshot_requested = false;
 	// DE_CSessionRecord::Replay: play the recording saved at `path`.

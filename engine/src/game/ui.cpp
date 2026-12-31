@@ -680,6 +680,8 @@ public:
 		if (&c == open_) return;
 		open(app, &c);
 	}
+	const Control *open_tab() const override { return open_;
+	}
 	// The robot's teardown (0x35060b00) destroys the panel without applying it.
 	void deactivated(AppManager &) override { close_panel(); }
 	void update(AppManager &) override {
@@ -688,6 +690,7 @@ public:
 
 private:
 	void close_panel() {
+		audio_rows.clear();
 		on_apply_ = nullptr;
 		on_update_ = nullptr;
 		open_ = nullptr;
@@ -754,6 +757,7 @@ private:
 			Ctl *r = body->add<Ctl>()->scale(0, top, 1, top + 0.2f);
 			r->add<Ctl>()->scale(0, 0, 0.45f, 0.5f)->add<Text>(label, g.vy(16), theme::kText, 0);
 			auto *s = r->add<Slider>(value);
+			audio_rows.push_back(s);
 			s->scale(0.16f, 0.5f, 0.84f, 0.9f);
 			auto *v = r->add<Ctl>()->scale(0.85f, 0.5f, 1, 1)->add<Text>("0", g.vy(16), Rgba{1, 1, 0, 1}, 0);
 			// InternalSetValue (0x3505e740), display mode 0.
@@ -1229,6 +1233,30 @@ public:
 	}
 	void deactivated(AppManager &app) override { app.world.vcr_shown = false; }
 
+	// Transport commands use the existing temporal master. One native step
+	// is 50 ms before the session speed multiplier, not one displayed frame.
+	void transport(World &w, AppManager::Vcr action) {
+		using Vcr = AppManager::Vcr;
+		auto *session = replay_session(w);
+		if (!session || !session->obj || snapshot_ || hide_ > 0) return;
+		if (action == Vcr::PlayPause) {
+			paused_ = mode_ != 0 || !paused_;
+			mode_ = 0;
+			return;
+		}
+		const double scale = w.scene_clock(session->obj).scale;
+		if (!(scale > 0)) return;
+		// The opening second can replay the Rules sequence even at a small
+		// positive timestamp. Keep pad seeks out of it and inside the tape.
+		const double earlier = std::max(0., double(w.scene_ms()) - 1000.);
+		const double later = std::max(0., double(replay_end_ms(w)) - w.scene_ms());
+		paused_ = 1;
+		mode_ = 0;
+		const double ms = action == Vcr::Step ? 50. : action == Vcr::Earlier ? -1000. : 1000.;
+		const double shift = std::clamp(ms, -std::floor(earlier / scale), std::floor(later / scale));
+		w.passed_ms += shift;
+	}
+
 	// DE_CVCRRobot (0x35065760): in VCRUIManager.Fill (0.2..0.8 down the VCR rectangle) the
 	// transport buttons across the first 0.35 (DE_CAutoStackHorizontalRobot, spacing 0.1), the
 	// slow and fast speed combos under them, the seek slider, the observer combo and Snapshot.
@@ -1260,6 +1288,14 @@ public:
 	// ObjUpdate.
 	void update(AppManager &app) override {
 		World &w = app.world;
+		// At natural end the slot that used to dismiss the panel is gone.
+		if (!replaying(w)) {
+			if (w.vcr_handle && w.object(w.vcr_handle) == w.vcr_ui) w.clean_later(w.vcr_ui);
+			w.vcr_ui = nullptr;
+			w.vcr_handle = 0;
+			app.set_next(nullptr, false);
+			return;
+		}
 		// SystemTime (gTime, 2.123 OMF DE_CVCRControls::ObjUpdate 0x10765e70).
 		uint32_t now = w.system_ms();
 		float dt = float(now - last_);
@@ -1466,6 +1502,7 @@ public:
 			label->scale(0, 0.4f, 1, 0.45f);
 			auto *arenas = left->add<List>();
 			arenas->st = 0.45f;
+			arenas->controller_checks_only = true;
 			// DE_CLockedContentTokenList::InternalValidate (0x201f0000) and its control generator
 			// 0x201ede00: a check holding IsLocked(0xffff) per visible member, a locked one's name VPU 23 in.
 			arena_descs_.clear();
@@ -1686,6 +1723,7 @@ private:
 		// chosen, over a white-filled child textured with the icon, both filling the button's holder.
 		for (size_t i = 0; i < n; ++i) {
 			auto *b = panel->add<Canvas>();
+			b->controller_action = true;
 			panel->buttons.push_back(b);
 			b->on_paint = [panel, b, i, this](Painter &p) {
 				bool dn = panel->down[i] || (panel->pressed == int(i) && panel->press_over);
@@ -1762,6 +1800,7 @@ void SessionSettings::click_modifier(AppManager &app, ModifierPanel &panel, int 
 	panel.down[size_t(i)] = !panel.down[size_t(i)];
 	if (panel.selected >= 0 && panel.selected != i) panel.down[size_t(panel.selected)] = 0;
 	panel.selected = i;
+	for (auto *button : panel.buttons) button->controller_selected = button == panel.buttons[size_t(i)];
 	chosen_[size_t(cast)] = m;
 	std::string text;
 	if (GameObject *d = app.world.global_object(m)) {
@@ -2450,6 +2489,7 @@ UIPtr AppManager::main_menu() {
 
 // Its newest-session test (a remote client's session never autopauses) passes for all of ours.
 bool AppManager::autopaused() const {
+	if (waiting_for_local_input) return true;
 	if (!notifications.empty() || (current && current->gui && current->gui->modal())) return true;
 	if (stack.empty() && !current) return false;
 	if (std::any_of(stack.begin(), stack.end(), [](const UIPtr &m) { return m->autopause; })) return true;
@@ -2848,6 +2888,22 @@ UIPtr AppManager::recordings_menu() {
 UIPtr AppManager::vcr_controls() {
 	if (!vcr_) vcr_ = std::make_shared<VCRControls>();
 	return vcr_;
+}
+
+bool AppManager::vcr_input(Vcr action) {
+	if (!world.session || !replaying(world) || next || transition_state || page_finished || !notifications.empty()) return false;
+	if (action == Vcr::Open) {
+		if (current || world.vcr_handle) return false;
+	} else {
+		if (!current || current != vcr_ || !current->activated || current->read_only || !world.vcr_shown) return false;
+		if (action != Vcr::Close) {
+			static_cast<VCRControls &>(*current).transport(world, action);
+			return true;
+		}
+	}
+	// BVCRControls owns creation, dismissal and the clock on return.
+	world.impulses->press("VCR Controls");
+	return true;
 }
 
 UIPtr AppManager::quit_menu() {

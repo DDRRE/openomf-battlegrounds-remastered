@@ -831,6 +831,10 @@ void List::select(int i, bool notify) {
 
 // ProcessEvent (0x7009e7a0).
 bool List::key(int sym) {
+	return key_selection(sym, true, false);
+}
+
+bool List::key_selection(int sym, bool notify, bool skip_locked) {
 	if (shown_.empty()) return false;
 	int count = int(shown_.size());
 	int page = std::max(1, int(std::lround((viewer->cy1 - viewer->cy0) / row_h())));
@@ -855,7 +859,42 @@ bool List::key(int sym) {
 		return false;
 	}
 	s = std::clamp(s, 0, count - 1);
-	if (s != at) select(shown_[size_t(s)]);
+	if (skip_locked && s != at) {
+		const int step = s < at ? -1 : 1;
+		while (s >= 0 && s < count) {
+			const auto &row=rows[size_t(shown_[size_t(s)])];
+			if ((row.selectable && !controller_checks_only) || row.check) break;
+			s+=step;
+		}
+		if (s < 0 || s >= count) return true;
+	}
+	if (s != at) select(shown_[size_t(s)], notify);
+	return true;
+}
+
+// The list may have a title, a column header, collapsed branches and a scroll offset.
+// Use the same row position as paint_self's child canvas, never the list midpoint.
+bool List::controller_rows() const {
+	for (int i : shown_) if ((!controller_checks_only && rows[size_t(i)].selectable) || rows[size_t(i)].check) return true;
+	return false;
+}
+
+bool List::controller_row(float &top, float &bottom) const {
+	if (selected < 0 || size_t(selected) >= pos_.size() || pos_[size_t(selected)] < 0) return false;
+	float y = body_->y0 + float(pos_[size_t(selected)]) * row_h();
+	top = std::max(y, viewer->cy0);
+	bottom = std::min(y + row_h(), viewer->cy1);
+	return bottom > top;
+}
+
+bool List::controller_branch(int dx) {
+	if (!tree || selected < 0 || size_t(selected) >= rows.size()) return false;
+	const size_t i = size_t(selected);
+	if (has_kids_[i] && bool(expanded_[i]) != (dx > 0)) {
+		expanded_[i] = dx > 0;
+		rebuild();
+	} else if (dx < 0 && rows[i].parent >= 0) select(rows[i].parent);
+	else return false;
 	return true;
 }
 
@@ -1163,6 +1202,7 @@ bool Dialog::key(int sym) {
 		return nullptr;
 	};
 	if (Button *b = find(this)) b->click();
+	else if (sym == kKeyEscape && on_close) on_close();
 	return true;
 }
 
@@ -1252,6 +1292,34 @@ void Gui::open_popup(std::unique_ptr<Ctl> p) {
 	popup_ = std::move(p);
 }
 
+bool Gui::controller_popup_key(int sym) {
+	if (!popup_) return false;
+	if (sym == kKeyEscape) return key(sym);
+	layout();
+	if (auto *list = dynamic_cast<List *>(focus_); list && list->inside(popup_.get())) {
+		if (sym == kKeyReturn) list->select(list->selected, true);
+		else list->key_selection(sym, false);
+	}
+	return true;
+}
+
+std::vector<Ctl *> Gui::controller_targets() {
+	layout();
+	std::vector<Ctl *> targets;
+	const auto collect = [&](auto &&self, Ctl *c) -> void {
+		if (c->hidden || c->disabled || c->w() <= 0 || c->h() <= 0) return;
+		auto *canvas = dynamic_cast<Canvas *>(c);
+		if (dynamic_cast<Combo *>(c) || dynamic_cast<List *>(c) || dynamic_cast<Slider *>(c) ||
+		    dynamic_cast<Button *>(c) || dynamic_cast<Edit *>(c) || (canvas && canvas->controller_action)) {
+			targets.push_back(c);
+			return;
+		}
+		for (auto &child : c->children) self(self, child.get());
+	};
+	collect(collect, dialogs_.empty() ? root_.get() : dialogs_.back().get());
+	return targets;
+}
+
 void Gui::close(Ctl *c) {
 	if (popup_.get() == c) {
 		trash(std::move(popup_));
@@ -1301,6 +1369,7 @@ void Gui::confirm(const std::string &title, const std::string &text, std::functi
 		auto *b = body->add<Button>(label, Button::Push);
 		b->from_right = x, b->len_x = vx(80), b->from_bottom = vy(5), b->len_y = row;
 		b->on_click = [finish, yes = yes] { finish(yes); };
+		if (!yes) set_focus(b);
 		x += vx(80) + vx(5);
 	}
 }
