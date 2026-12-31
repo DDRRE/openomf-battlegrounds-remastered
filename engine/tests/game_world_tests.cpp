@@ -304,6 +304,33 @@ void test_hit_evade_interrupt() {
 	check(!game::can_state_interrupt(fighter, fall, evade), "fall cannot be interrupted by an unrelated overload");
 }
 
+void test_popup(game::World &w) {
+	vm::ScriptClass cls;
+	cls.code.classes.push_back({"CObject::CAttackInfo", 0});
+	cls.code.intrinsics.push_back({0, "bool IsPopup()"});
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cls = &cls;
+	method.cm = &compiled;
+	vm::Instance inst;
+	auto &mem = w.memory();
+	vm::Executor exec(mem, w, inst, 4096);
+	exec.start(method);
+	const auto args = mem.alloc(4);
+	const auto attack = w.make_instance("CObject::CAttackInfo", 1);
+	auto popup = [&](unsigned reaction, float transferred, float reel) {
+		mem.set<uint32_t>(attack + 0x44, reaction);
+		mem.set<float>(attack + 0xa4, transferred);
+		mem.set<float>(attack + 0xb0, reel);
+		mem.set<uint32_t>(args, attack);
+		w.intrinsic(exec, 0, args);
+		return mem.get<uint32_t>(args) != 0;
+	};
+	check(popup(0, .011f, 0), "upward transferred momentum requests a popup");
+	check(!popup(0, .01f, .5f), "reel direction cannot force a popup at the threshold");
+	check(popup(100, 0, 0) && popup(101, 0, 0), "explicit popup reactions still work");
+}
+
 void test_destroy_particle_instance(game::World &w) {
 	static vm::ScriptClass cls = [] {
 		vm::ScriptClass script;
@@ -490,6 +517,10 @@ int main() {
 	{
 		game::World w(dir);
 		test_landing_probe(w);
+	}
+	{
+		game::World w(dir);
+		test_popup(w);
 	}
 	printf("%s (%d failures)\n", failures ? "FAIL" : "OK", failures);
 	return failures != 0;

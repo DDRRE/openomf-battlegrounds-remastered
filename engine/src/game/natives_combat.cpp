@@ -729,11 +729,11 @@ void register_combat_natives(World &w) {
 		uint32_t a = info_of(c);
 		c.ret_bool(net_role(c.world) != NetRole::None && a && (c.world.memory().get<uint32_t>(a + kAttackType) & kTypeNoReplicate));
 	});
-	// IsPopupCaller: reaction 100/101, or a reel direction rising more than 0.04.
+	// IsPopupCaller (OMF 0x10712da0): reaction 100/101, or transferred momentum Y above 0.01.
 	reg("CObject::CAttackInfo::bool IsPopup()", [=](const NativeContext &c) {
 		uint32_t a = info_of(c);
 		uint32_t r = c.mem().get<uint32_t>(a + kReactionType);
-		c.ret_bool(r == 0x65 || r == 100 || c.mem().get<float>(a + kReelDirection + 4) > 0.04f);
+		c.ret_bool(r == 0x65 || r == 100 || c.mem().get<float>(a + kTransferedMomentum + 4) > 0.01);
 	});
 	// AddAttackType*Caller / IsAttackType*Caller (OMF 0x10713240..0x107133d0): bits of +0x4c;
 	// ClearAttackTypeCaller zeroes it. Light has only IsAttackTypeLight (0x107132f0).
