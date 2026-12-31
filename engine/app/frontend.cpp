@@ -973,7 +973,8 @@ int main(int argc, char **argv) {
 			if (session && paused) review.request(action);
 		};
 		app.replay_review_key = [&](int sym) {
-			return review_paused() && review.key(sym);
+			return review_paused() &&
+			       (sym ? review.key(sym<0 ? -sym : sym,sym>0) : review.showing());
 		};
 		bool running = true, ui_begun = false;
 		bool mouse_hidden_for_pad = false;
@@ -1195,7 +1196,7 @@ int main(int argc, char **argv) {
 			const bool local_input = !world.autopaused && !app.current && !app.next && app.notifications.empty() &&
 			                         world.session && !world.relative_mouse && !game::replaying(world) &&
 			                         netgame.state() == game::NetGame::State::Idle;
-			world.buffer_local_input(local_input, frame_ms, 0);
+			world.buffer_local_input(local_input && !controller.waiting(), frame_ms, controller.owner_epoch());
 			{ PERF_ZONE("frame.world_tick"); world.tick(netgame.frame_ms(frame_ms)); }
 			netgame.update();
 			net_trace(fr);

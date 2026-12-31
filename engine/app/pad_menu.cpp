@@ -731,6 +731,17 @@ void Menu::tick(Gamepad &pad, AppManager &app, uint32_t elapsed_ms) {
 		}
 	}
 	if (app.current->name == "VCRControls" && gui && !gui->modal()) {
+		// Zero asks whether the card is open. Negative symbols are single
+		// controller actions and have no matching keyboard release.
+		if (app.replay_review_key && app.replay_review_key(0)) {
+			release();
+			cursor_ = false;
+			if (back || accept) {
+				app.replay_review_key(back ? -SDLK_ESCAPE : -SDLK_RETURN);
+				pad.sample(false);
+			}
+			return;
+		}
 		// A speed/observer popup owns the pointer and Back. Keep the
 		// regular right-stick cursor and slider capture available too.
 		if (back || west) {

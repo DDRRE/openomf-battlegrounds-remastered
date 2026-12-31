@@ -1248,6 +1248,7 @@ public:
 		mode_ = 0;
 		const double ms = action == Vcr::Step ? 50. : action == Vcr::Earlier ? -1000. : 1000.;
 		const double shift = std::clamp(ms, -std::floor(earlier / scale), std::floor(later / scale));
+		if (shift!=0 && action!=Vcr::Step) w.replay_sound.seek(w.system_ms(),shift<0);
 		w.passed_ms += shift;
 	}
 
