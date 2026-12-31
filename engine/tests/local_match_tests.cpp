@@ -167,6 +167,13 @@ void late_spawns(const char *path) {
 	{
 		couch::RulesEditor room{"Last Man Standing","The Desert"};
 		auto data=couch::Choices::read(w);
+		const auto &speeds = data.rules.at(room.active.mode).at("Session Speed");
+		const auto initial = std::find_if(speeds.begin(), speeds.end(), [](const auto &s) { return s.initial; });
+		check(initial != speeds.end() && !data.presets.empty() &&
+		      data.presets.front().value("Session Speed") == initial->name,
+		      "Quick duel and the default host use the installed speed");
+		check(room.active.details().find("Turbo") == std::string::npos,
+		      "Unloaded rules cannot promise a particular speed");
 		check(data.presets.size()==5 && data.arenas.size()>=12,"Host modes and arenas");
 		room.populate(std::move(data));
 		room.open({});

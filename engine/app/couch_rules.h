@@ -19,7 +19,7 @@ struct Match {
 		if (i!=choices.end()) return i->second;
 		if (group==limit()) return standing(mode)?"2 Wins":"5,000 Score Limit";
 		if (group=="Block Penetration") return "Block Penetration Light";
-		if (group=="Session Speed") return "Turbo Speed";
+		if (group=="Session Speed") return "Default speed";
 		return "Normal";
 	}
 	bool teams() const { return mode=="Last Team Standing" || mode=="Team Demolition"; }
@@ -28,6 +28,7 @@ struct Match {
 		return mode+"    /    "+arena+"    /    "+value(limit());
 	}
 	std::string details() const {
+		if (choices.empty()) return "Speed, block penetration and crowd follow game defaults";
 		return value("Session Speed")+"    /    "+value("Block Penetration")+"    /    "+value("Crowd Response")+" crowd";
 	}
 	void append(std::vector<std::string> &args) const {
@@ -51,7 +52,10 @@ struct Choices {
 		c.modes.assign(modes.begin(),modes.end());
 		c.arenas.assign(arenas.begin(),arenas.end());
 		for (const auto &m:modes) c.rules[m]=match_catalog::rules_for(world.data(),m);
-		c.preset("Quick duel","Last Man Standing","The Desert","2 Wins","Turbo Speed");
+		// A launch without explicit modifiers uses the installed game's speed.
+		// 2.123 and 2.151 default to Normal, while 2.172 defaults to Turbo.
+		const auto duel = c.normalise({"Last Man Standing","The Desert",{}});
+		c.preset("Quick duel","Last Man Standing","The Desert","2 Wins",duel.value("Session Speed"));
 		c.preset("Teams","Last Team Standing","The Desert","2 Wins","Normal Speed");
 		c.preset("Points","Demolition","Neo Vegas","1,000 Score Limit","Normal Speed");
 		c.preset("Team points","Team Demolition","The Blade Pit","1,000 Score Limit","Normal Speed");

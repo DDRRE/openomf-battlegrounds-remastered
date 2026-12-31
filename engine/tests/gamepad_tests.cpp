@@ -745,6 +745,10 @@ void moves(pad::Gamepad &pad, Device &dev, const char *data) {
 		throw std::runtime_error(std::string("Missing input bank in ") + stem);
 	};
 	const auto common = bank("Fighter"), jaguar = bank("Jaguar");
+	// All supported input banks contain the light punches. The fast
+	// follow-ups were added later and have a separate direction check.
+	const bool fast = common.contains("LeftSideAttackFast");
+	check(fast == common.contains("RightSideAttackFast"), "paired fast side sequences");
 	auto step = [&](int xdir, int ydir, bool lp = false, bool rp = false, bool kicks = false, int trigger = -1) {
 		dev.axis(lx, 30000 * xdir);
 		dev.axis(ly, 30000 * ydir);
@@ -761,15 +765,18 @@ void moves(pad::Gamepad &pad, Device &dev, const char *data) {
 	check(pad.configure("split"), "Split preset");
 	rest();
 	step(0, 0, true);
-	check(w.verify(common.at("LeftPunch")) && !w.verify(common.at("LeftSideAttackFast")), "left limb alone is not a leftward attack");
+	check(w.verify(common.at("LeftPunch")) && !w.verify(common.at("LeftSideLightPunch")), "left limb alone is not a leftward attack (light)");
+	if (fast && common.contains("RightSideAttackFast")) check(w.verify(common.at("LeftPunch")) && !w.verify(common.at("LeftSideAttackFast")), "left limb alone is not a leftward attack (fast)");
 	rest();
 	step(-1, 0);
 	step(-1, 0, true);
-	check(w.verify(common.at("LeftSideAttackFast")) && !w.verify(common.at("RightSideAttackFast")), "authored left side attack");
+	check(w.verify(common.at("LeftSideLightPunch")) && !w.verify(common.at("RightSideLightPunch")), "authored left side attack (light)");
+	if (fast && common.contains("RightSideAttackFast")) check(w.verify(common.at("LeftSideAttackFast")) && !w.verify(common.at("RightSideAttackFast")), "authored left side attack (fast)");
 	rest();
 	step(1, 0);
 	step(1, 0, false, true);
-	check(w.verify(common.at("RightSideAttackFast")) && !w.verify(common.at("LeftSideAttackFast")), "authored right side attack");
+	check(w.verify(common.at("RightSideLightPunch")) && !w.verify(common.at("LeftSideLightPunch")), "authored right side attack (light)");
+	if (fast && common.contains("RightSideAttackFast")) check(w.verify(common.at("RightSideAttackFast")) && !w.verify(common.at("LeftSideAttackFast")), "authored right side attack (fast)");
 	rest();
 	step(0, 1);
 	step(0, -1, true);
