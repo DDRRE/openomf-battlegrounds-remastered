@@ -746,7 +746,9 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 	render::set_top_sink(nullptr);
 	if (!no_particles) { PERF_ZONE("draw.particles"); particles_r.draw(world, vp, view, eye, false, &transparent); }
 	else for (auto &t : transparent) t.draw();
-	overlay.draw_world(world, vp);
+	const bool finish = finish_scene && !capture_camera && !camera_override && player &&
+	                    player->actor && player->actor->spawned && !free_camera && !scene_cam && dw > 0 && dh > 0;
+	if (!finish) overlay.draw_world(world, vp);
 	// The glow layer, added over the scene (OPENBG_NO_GLOW=1 leaves it out).
 	static const bool no_glow = getenv("OPENBG_NO_GLOW") != nullptr;
 	if (!no_glow && world.glow_enabled) {
@@ -765,6 +767,10 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 		render::set_glow_occluders(false);
 		if (!no_particles) particles_r.draw(world, vp, view, eye, true);
 		glow_r.end(dw, dh);
+	}
+	if (finish) {
+		finish_scene(dw, dh, drawn_vp);
+		overlay.draw_world(world, vp);
 	}
 	render::draw_top_layer(top_layer, view);
 	if (!capture_camera) overlay.draw(world, dw, dh);

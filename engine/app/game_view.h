@@ -85,6 +85,10 @@ public:
 	game::GameObject *capture_camera = nullptr;
 	// Replaces the game's camera (an editor's free view): fills the projection, view and eye for dw x dh.
 	std::function<void(int dw, int dh, float *proj, float *view, float *eye)> camera_override;
+	// Optional foreground player's colour pass. The caller owns the GL
+	// context and framebuffer. Restore all changed state before returning.
+	// Camera textures and editor overrides do not enter this callback.
+	std::function<void(int width, int height, const std::array<float, 16> &view_projection)> finish_scene;
 	std::array<float, 16> drawn_vp{};  // the last draw's view-projection
 
 	render::ArenaRenderer arena_r;
