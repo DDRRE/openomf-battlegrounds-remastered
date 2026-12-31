@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <deque>
 #include <functional>
 #include <map>
 #include <set>
@@ -268,6 +269,17 @@ private:
 	std::map<const void *, std::map<std::pair<const de::ObjectsFile *, uint32_t>, ProjectorTarget>> placed_targets_;
 	std::map<std::pair<const de::ObjectsFile *, uint32_t>, GLuint> textures_;
 	std::map<std::string, GLuint> painted_;
+
+	// Body paint may be used again by debris, which needs its own GL texture.
+	friend class FighterRenderer;
+	struct PaintPixels {
+		std::string key;
+		de::Image format;
+		std::vector<uint8_t> rgba;
+	};
+	std::deque<PaintPixels> ready_paint_;
+	size_t ready_paint_bytes_ = 0;
+	void remember_paint(std::string key, const de::Image &image, const std::vector<uint8_t> &rgba);
 };
 
 // A fighter's mesh, skin and rig (from <Name>Model1.DEObjects and <Name>.DEObjects), drawn with
@@ -282,7 +294,7 @@ public:
 	void load(const de::World &world, const de::ObjectsFile &model_file, const de::ObjectsFile *fighter_file, size_t model = SIZE_MAX, size_t fighter = 0);
 
 	// The pilot's colours (DE_CPilot::UserDefinedColor 0..2), taken once, as the images decode once.
-	void set_paint(const Paint &p);
+	void set_paint(const Paint &p, ActorMeshRenderer *actor_meshes = nullptr);
 	// Pose `sequence` (index into bank, -1 = bind pose) at normalised time t, placed by `world`.
 	void draw(const float *vp, const float *eye, const de::Transform &world, int sequence, float t);
 	// As above, for a creature's animation state: during a prelude, t blends from the pose shown
@@ -348,6 +360,7 @@ private:
 	std::map<std::pair<const de::ObjectsFile *, uint32_t>, GLuint> painted_textures_;
 	std::vector<de::Image> scaled_;  // the filter's scaled images (the model's RGBScaled*)
 	std::vector<de::Image> static_;  // and its static ones (RGBStatic*)
+	std::string scaled_key_, static_key_;
 	struct Attachment {
 		de::Mesh mesh;
 		std::vector<de::Material> materials;
@@ -378,7 +391,7 @@ private:
 	void load_attachments(const de::World &world, const de::ObjectsFile &f, size_t model, uint32_t body_mesh, const de::ObjectsFile &fighter,
 	                      const de::ObjectInfo *body_deform, const de::ObjectInfo *body_bank);
 	void follow(std::vector<de::Transform> &pose, const AnimState &a) const;
-	void build();
+	void build(ActorMeshRenderer *actor_meshes = nullptr);
 	void draw_pose(const float *vp, const float *eye, const de::Transform &world, const std::vector<de::Transform> *pose);
 	GLuint prog_ = 0;
 };
