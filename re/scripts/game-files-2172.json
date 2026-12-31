@@ -1,0 +1,385 @@
+{
+  "version": "2.172",
+  "files": [
+    {
+      "path": "Data/ArenaDescriptions.DEObjects",
+      "size": 1889959,
+      "sha256": "1cfbfed1ce18d680cbfd1707dbce5da1337d0fd421b4cf8e2f1bede189d4c614"
+    },
+    {
+      "path": "Data/BladePit.DEObjects",
+      "size": 15252439,
+      "sha256": "724afb03afede09c38a28b0551343ecee7fac89c95b6cf75d476a1883f540b4d"
+    },
+    {
+      "path": "Data/Canyon.DEObjects",
+      "size": 47838966,
+      "sha256": "81a19234f604cdbcdf01c0b71ce5f9de0e48a50e33ee5117aa89e0ec70bcbbb0"
+    },
+    {
+      "path": "Data/Chronos.DEObjects",
+      "size": 4983161,
+      "sha256": "8b4d908e6fe0a3f414dfd74acb3f7369236348440f74f8fda20b3d8646b13310"
+    },
+    {
+      "path": "Data/ChronosModel1.DEObjects",
+      "size": 23446362,
+      "sha256": "72867061d8136994e0460d518264a845ccc7f9623fc74c940b82c520902b6f15"
+    },
+    {
+      "path": "Data/CinematicCharacterCollection.DEObjects",
+      "size": 2122094,
+      "sha256": "c4f8394a4c3a691394539e0b13451804782e5dec29045048064e6c27ee55c946"
+    },
+    {
+      "path": "Data/CinematicKingOfHill.DEObjects",
+      "size": 14137340,
+      "sha256": "ff8265eb9efa99e9f7134e01def18bedc09aa7bb6a69d50424ace9aff1aa6017"
+    },
+    {
+      "path": "Data/CinematicMasters.DEObjects",
+      "size": 19778025,
+      "sha256": "32840ad0196879303060284ae4e99e27ee7045c34a08a538bf09246b9bc710b8"
+    },
+    {
+      "path": "Data/CinematicPhoenixBuilding.DEObjects",
+      "size": 11328407,
+      "sha256": "f2c87f22f08ec0d1ef525b7d59c72c45465e4bda1c74ba61c74ac28eedb5d879"
+    },
+    {
+      "path": "Data/CinematicSimpleCity.DEObjects",
+      "size": 7127223,
+      "sha256": "3d8d0c6d894436c227755914024f45ef433dd149a55c797c568630ae12c315fb"
+    },
+    {
+      "path": "Data/City.DEObjects",
+      "size": 21404834,
+      "sha256": "3b337de8069170fde3644f209ebafd0faab023bdb86ca178dc18e8fa44fa5768"
+    },
+    {
+      "path": "Data/Controllers.DEObjects",
+      "size": 1983,
+      "sha256": "93efad99805b4893ade9ccfb226fe75b147e39ea21ea811002f07658dfa8c0f3"
+    },
+    {
+      "path": "Data/Creature.DEObjects",
+      "size": 598,
+      "sha256": "a4602d617d41386cd8c6719cb2780c19cc6f0dbf208e9fda5d919ce38e5093b7"
+    },
+    {
+      "path": "Data/Desert.DEObjects",
+      "size": 22496104,
+      "sha256": "843abfba764de3e84d3a2b988cf0e52d7dd580cc89449325229765bec95ae5cd"
+    },
+    {
+      "path": "Data/DesertRings.DEObjects",
+      "size": 18215607,
+      "sha256": "90b3f8a6f0ffa7557f5f5fdd34a6d3699680b12e19c981b43ce14010d9ec027f"
+    },
+    {
+      "path": "Data/Effects.DEObjects",
+      "size": 1388230,
+      "sha256": "30886ad09c0709a151ce40d73652669c5e430e7432638c2827112bce5b9adfac"
+    },
+    {
+      "path": "Data/Fighter.DEObjects",
+      "size": 853785,
+      "sha256": "7c6d6b2213ae7e0ad5d0bb1f1f6882b66a12e4e430fdda7beea7c5300d248c47"
+    },
+    {
+      "path": "Data/FirePit.DEObjects",
+      "size": 14955397,
+      "sha256": "b66fbfb8c820bb221fe71d2ec81f02c3044298aad958bf3b70f86f2705129bd2"
+    },
+    {
+      "path": "Data/Flyers.DEObjects",
+      "size": 485440,
+      "sha256": "8da30ed03ba7c51f34811cce6262c84e0784b2006a999ca9044e29b8088cb6a0"
+    },
+    {
+      "path": "Data/Force.DEObjects",
+      "size": 3075628,
+      "sha256": "13444fcddb135c62bb33629f9d118c47fc75b12f8a2071698bf04f313ae5a0ca"
+    },
+    {
+      "path": "Data/ForceModel1.DEObjects",
+      "size": 25954194,
+      "sha256": "27b919db89a371ca87e997965a622abb8fca618452b5236f16c2cc47b7157f5f"
+    },
+    {
+      "path": "Data/Forces.DEObjects",
+      "size": 730,
+      "sha256": "75b7e60d938e62e3b8865f609a5ac2fb4bc36fa523b200cfe8a642c2c82b65c3"
+    },
+    {
+      "path": "Data/Gargoyle.DEObjects",
+      "size": 2349979,
+      "sha256": "37163a991ce7b2085cbc5faf2ce0d13ee58780605e1c8815581166b47ab34c9a"
+    },
+    {
+      "path": "Data/GargoyleModel1.DEObjects",
+      "size": 26829706,
+      "sha256": "7db07bdb05bc3018065e915e511b8fed22217f57fbc7009d2a410a85f0196433"
+    },
+    {
+      "path": "Data/Grudge Match Arena.DEObjects",
+      "size": 19189771,
+      "sha256": "54d71b4e21e405dfa3dace07df84a414f5ba7ccd73d62fc66f4a844868c4b5f6"
+    },
+    {
+      "path": "Data/Iceberg.DEObjects",
+      "size": 24390195,
+      "sha256": "21487c309d91de5021e26143d7994bfbc08718ed6de54ec0199085f7971e6032"
+    },
+    {
+      "path": "Data/Jaguar.DEObjects",
+      "size": 2607609,
+      "sha256": "0f83f8737fad1b4456bc6867ddb06016b30c7492c5284b7f54dfae22e5a953f2"
+    },
+    {
+      "path": "Data/JaguarModel1.DEObjects",
+      "size": 23168673,
+      "sha256": "a2ae89eff90db03331e32e0b54262ab05a6c4138205b2e0e5f83eba696738119"
+    },
+    {
+      "path": "Data/Katana.DEObjects",
+      "size": 3401423,
+      "sha256": "5439cf720485c4f0355b65a3d9c9beec71ff2c5be2c45a8e235951bd51902162"
+    },
+    {
+      "path": "Data/KatanaModel1.DEObjects",
+      "size": 21006788,
+      "sha256": "a74e9c850971b44fd5910f83264193c33283ce5d8ec962ece6f9bf84d10d3d6c"
+    },
+    {
+      "path": "Data/LoadScene.DEObjects",
+      "size": 6593154,
+      "sha256": "1d3f33e93a224802332c77145d3411b1a19e8395f8cd977c3e880eceb820b444"
+    },
+    {
+      "path": "Data/Mantis.DEObjects",
+      "size": 4145493,
+      "sha256": "7a04cb0705bee6f7f7142c1d4f6d2a509b78fdd56b85cde59d8e0d335cbe0eba"
+    },
+    {
+      "path": "Data/MantisModel1.DEObjects",
+      "size": 24156364,
+      "sha256": "bebacb797d281c69d4a888268792576e1f4359f0d03fff6d3d88527c28f418e5"
+    },
+    {
+      "path": "Data/Materials.DEObjects",
+      "size": 267837,
+      "sha256": "a85e34f5ab6345c69933da8ca8425f9ad6797116a29d9819bce497221c324641"
+    },
+    {
+      "path": "Data/Music.DEObjects",
+      "size": 406370,
+      "sha256": "185e69e182470df92e705eadd553bfc4fd9b8c69c7735d29cbd64a63da8343e5"
+    },
+    {
+      "path": "Data/MusicCrystalCold.DEObjects",
+      "size": 4512341,
+      "sha256": "1a52ce1b39500b6befb7ce63472905884a11988b984f9639add2b1121cf5da17"
+    },
+    {
+      "path": "Data/MusicExecutor.DEObjects",
+      "size": 4667438,
+      "sha256": "2bba0b64b67f7788dd8309adad94de368cd59dbec86aa3b884707dc9c08d9321"
+    },
+    {
+      "path": "Data/MusicHexed.DEObjects",
+      "size": 4123142,
+      "sha256": "a6d017026643b7dd98e7b7962fa41aa3455581079f1f6e1fe178f83a4552ad62"
+    },
+    {
+      "path": "Data/MusicHighOrbit.DEObjects",
+      "size": 3537793,
+      "sha256": "371491df0a9704b8c8b9e69dafaed88d333a056dc8979456d4ece5720ee73fcd"
+    },
+    {
+      "path": "Data/MusicK-Faktor.DEObjects",
+      "size": 2315203,
+      "sha256": "12e096dd73679d30bce657aa1d2f17f4a8e19359097706bca8485db57beca457"
+    },
+    {
+      "path": "Data/MusicRebellion.DEObjects",
+      "size": 3356239,
+      "sha256": "3d62f3b2b9e317ae8a1e767c7a3822bf721fc474705129f6537200986133f758"
+    },
+    {
+      "path": "Data/MusicSnakeirons.DEObjects",
+      "size": 3364306,
+      "sha256": "947b83bec8b4058642e1c68dde2f6df9407e8b6a7126d0aad7a5ebdebd5873f1"
+    },
+    {
+      "path": "Data/MusicSongNine.DEObjects",
+      "size": 3354473,
+      "sha256": "1f683029ef2d194b6738ee212ecbbd4f1c0b1d26a021fcf057fd592e1d8ae2fb"
+    },
+    {
+      "path": "Data/MusicTheme.DEObjects",
+      "size": 6065605,
+      "sha256": "5ef0f63e51f966c731bb2febfe92507813e5a38a9835e0253a301b7f3f31e45e"
+    },
+    {
+      "path": "Data/MusicWTMI.DEObjects",
+      "size": 3204766,
+      "sha256": "3ce2b8f22978b205dfcf3926d0190a7255f35e89768059acc2265c3d22377c9a"
+    },
+    {
+      "path": "Data/OMFBGGUI.DEObjects",
+      "size": 9995797,
+      "sha256": "81fe22717051e9bcdc33534f3af5f88c82cd9acd6797c40a5ea58c85ceed01dc"
+    },
+    {
+      "path": "Data/OMFHelp.DEObjects",
+      "size": 31674292,
+      "sha256": "a6b75ebd1f8fc65df6c793710d825e41fefd102cee1a2d186add9600825ef467"
+    },
+    {
+      "path": "Data/Pickups.DEObjects",
+      "size": 5129396,
+      "sha256": "dc6292d43bbd79df11b239e85dd628c7433365f0cd5ec8382f2438c38653add5"
+    },
+    {
+      "path": "Data/Pilots.DEObjects",
+      "size": 12451713,
+      "sha256": "67dcde7f8b0bc87dc9722d6f6fee7b513a1cc7df143c3df23abdec672e7068dd"
+    },
+    {
+      "path": "Data/PowerPlant.DEObjects",
+      "size": 12743949,
+      "sha256": "b90ab437b93cb1efbedb5043d23e240b3e6088d2f48d5f4bd50f3bec07281579"
+    },
+    {
+      "path": "Data/PracticeArena.DEObjects",
+      "size": 9332637,
+      "sha256": "e80400e4ac2053ff35df443b564b4f9352959824e42cca5f577576663baa9725"
+    },
+    {
+      "path": "Data/Pyros.DEObjects",
+      "size": 3963854,
+      "sha256": "04a768e4a31fada2cf91b27e3db96c50b30672af1cd4d14cf9e1abb0bf649a55"
+    },
+    {
+      "path": "Data/PyrosModel1.DEObjects",
+      "size": 23970076,
+      "sha256": "d65509dfd4adc9537517fbdea4eece26600fab64fc4b9b3a1ff0d1667d522ab3"
+    },
+    {
+      "path": "Data/Session.DEObjects",
+      "size": 14555074,
+      "sha256": "64219b4ff8f7af6410c2f80eb6210796287de2bbbcb49e3999c25a5383102736"
+    },
+    {
+      "path": "Data/SharedObjects.DEObjects",
+      "size": 10867880,
+      "sha256": "4ef02532a2c5003072e1ac2ca575b67634f4c8285b7f70757fa1411ba3f8aee6"
+    },
+    {
+      "path": "Data/SinglePlayer.DEObjects",
+      "size": 7230451,
+      "sha256": "f9b3504890f38116fbefb69130269b923019cfec994e61f0f427638528990972"
+    },
+    {
+      "path": "Data/SinglePlayerFull.DEObjects",
+      "size": 13606821,
+      "sha256": "d6fae6168f12d6223fff4f4c2ffe264e351b6465d1288171a19ba5550c7b0330"
+    },
+    {
+      "path": "Data/SpaceStation.DEObjects",
+      "size": 24426280,
+      "sha256": "aac7f60a8d1d8c7b8f6a2cce772985be365754bd76cca89e9491a3f0d71e835b"
+    },
+    {
+      "path": "Data/Sport.DEObjects",
+      "size": 17756794,
+      "sha256": "59ba246b2e8e64d02825e212c4c3335a64b89a209df046fc34e1f338411c402b"
+    },
+    {
+      "path": "Data/Trophy Room.DEObjects",
+      "size": 17966691,
+      "sha256": "aed078336e90394390ff34a871fda24720d58396c6d268124fd3417c96d139be"
+    },
+    {
+      "path": "Data/TrophyRoomFull.DEObjects",
+      "size": 6833454,
+      "sha256": "a23b087e761dff88dee0f09c63c2c65b0fc43e006a71e43aaca26990a4055786"
+    },
+    {
+      "path": "Data/Unranked Challenger Cinematic.DEObjects",
+      "size": 16698000,
+      "sha256": "4983b1e3308f6c95e321c520c5b09aad6668cbf3223b8c5af50bdc0537df9871"
+    },
+    {
+      "path": "Data/Volcano.DEObjects",
+      "size": 22767942,
+      "sha256": "84e01eaacb12dc1bb0e5583d9e9985cca460f35c5caba4513efb7a7e2e9f446e"
+    },
+    {
+      "path": "Data/Warlord.DEObjects",
+      "size": 5883607,
+      "sha256": "62b627be23c6b54ebda20effa3dc081c6e0179c541910ab6f36539a624849bc3"
+    },
+    {
+      "path": "Data/WarlordModel1.DEObjects",
+      "size": 26334453,
+      "sha256": "2fbefa6ba6dd99506e172ad7aa2eb3337822747f28bf0054fed7ea170fec12a7"
+    },
+    {
+      "path": "Engine/AudioPlayer.ModuleDLL",
+      "size": 264655,
+      "sha256": "a6cbed4a3fad0e9d8b06f173943c6d8693ac81dbd4fbbe858d844d9dd22f4e27"
+    },
+    {
+      "path": "Engine/Core.ModuleDLL",
+      "size": 9608316,
+      "sha256": "520a0bbeb5c8cbc1dae8f2c38f46405fb9643121538b849f011f21c6bd66a773"
+    },
+    {
+      "path": "Engine/Creature.ModuleDLL",
+      "size": 704460,
+      "sha256": "df8105218a7f7a509af3852e4d4b074e78ca496fdea549f19b63432567c4db88"
+    },
+    {
+      "path": "Engine/Direct3D.ModuleDLL",
+      "size": 1895512,
+      "sha256": "074e7a77591525b9bd7e3be2134088223b573b82af0454c920c1e691befdc687"
+    },
+    {
+      "path": "Engine/GameSpy.ModuleDLL",
+      "size": 164359,
+      "sha256": "9969197069b450e4861deb4c5e4c586298dff931fffa4fab4de75683324b4fae"
+    },
+    {
+      "path": "Engine/Input2.ModuleDLL",
+      "size": 124078,
+      "sha256": "56e84f3994e87fd00d0a8e569642ad85452c77a904e45f6c2a85a91a628c370f"
+    },
+    {
+      "path": "Engine/OMF.ModuleDLL",
+      "size": 1660507,
+      "sha256": "ebbe6c905ff1a6dd4362c813c3b0807081328459eb26ec391520713e2b4d8441"
+    },
+    {
+      "path": "Engine/OMFBG.exe",
+      "size": 1400468,
+      "sha256": "ff45d4a372808739cc58ddb07dca4b2c7e211a269db8425017dcbb73094bc56b"
+    },
+    {
+      "path": "Engine/Particles.ModuleDLL",
+      "size": 371797,
+      "sha256": "22c5e31414c3b624ec5caddcb933785e369dd546dcdf8b61724f3bd1f997545f"
+    },
+    {
+      "path": "Engine/Session.ModuleDLL",
+      "size": 484623,
+      "sha256": "d6244b4edadc82574a31d67d005ee7faa973ba57103e1ee21301c2d3f9c25f16"
+    },
+    {
+      "path": "Engine/dbghelp.dll",
+      "size": 163088,
+      "sha256": "a29056a9810ff08c708505f1ac20d0263d5d894a223696e20217c0e9d132bf84"
+    }
+  ]
+}

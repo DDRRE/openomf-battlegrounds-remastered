@@ -8,6 +8,13 @@ Two later cumulative installers cover 2.090 → 2.151 and 2.151 → 2.172. The D
 both builds are supported as inputs to the full `de-tests --all` inventory check. This verifies
 archive decoding and the stock inventory for those builds. Engine parity is tracked separately.
 
+To check an existing later installation, run
+`python3 re/scripts/verify_2172.py PATH_TO_GAME` or add `--data-only` for the 65 archives.
+The reference hashes cover the output of the English 2.090 to 2.151 cumulative update
+followed by the 2.151 to 2.172 update. A locally modified launcher can fail the full
+check even when the data matches. Neither command writes to the installation.
+The installer and its pinned 2.123 cumulative patch are unchanged.
+
 Each change is tagged *observed* (seen in the patched data or code), *inferred* (read from it,
 not seen running) or *uncertain*. Script changes name the Behavior object and its state /
 method; DLL changes name the function and its address in the patched build (and on the disc
