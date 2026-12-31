@@ -16,6 +16,7 @@
 #include "de/mesh.h"
 #include "de/md5.h"
 #include "de/objects_file.h"
+#include "de/scene.h"
 #include "vm/disasm.h"
 #include "vm/executor.h"
 #include "vm/script.h"
@@ -381,6 +382,13 @@ static void test_avi(const std::filesystem::path &dir) {
 
 int main(int argc, char **argv) {
 	de::init_platform();
+	const auto data = std::filesystem::path("game") / "Data";
+	const auto engine = std::filesystem::path("game") / "Engine";
+	CHECK(de::engine_directory(data) == engine);
+	CHECK(de::engine_directory(data / "") == engine);
+	CHECK(de::engine_directory(data / ".") == engine);
+	CHECK(de::engine_directory("Data/") == "Engine");
+	CHECK(de::engine_directory(".") == std::filesystem::path("..") / "Engine");
 	test_squeezed();
 	test_md5();
 	if (argc > 1) {
