@@ -237,6 +237,7 @@ ColorValue read_color_value(const World &w, const ObjectRef &r) {
 	if (!r) return v;
 	const std::string &cls = r.info().class_path;
 	if (cls.rfind("Value\\RGBA", 0) != 0) return v;
+	v.object = r;
 	try {
 		auto d = r.file->object_data(r.info());
 		Contents c(d.contents);

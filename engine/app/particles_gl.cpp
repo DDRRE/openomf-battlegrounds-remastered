@@ -191,7 +191,9 @@ void ParticleRenderer::stream(const game::World &world, const game::ParticleInst
 	b.additive = additive;
 	const Screen screen{view};
 	const float now = float(world.scene_ms_of(in.actor));
-	std::array<float, 4> base = d.color.rgba;
+	const auto bound = world.bound_colour(in.actor, d.color);
+	const de::ColorValue &colour_value = bound ? *bound : d.color;
+	std::array<float, 4> base = colour_value.rgba;
 	const std::array<float, 4> *set_rgb = world.particles->value_color(d.color_ref);
 	if (set_rgb) base = {(*set_rgb)[0], (*set_rgb)[1], (*set_rgb)[2], (*set_rgb)[3] >= 0 ? (*set_rgb)[3] : base[3]};
 	const auto &ps = in.drawn();
@@ -213,7 +215,7 @@ void ParticleRenderer::stream(const game::World &world, const game::ParticleInst
 		case 1: for (auto &x : c) x *= age; break;
 		case 2: for (auto &x : c) x *= 1 - age; break;
 		case 4:
-			if (!set_rgb) c = d.color.eval(age);
+			if (!set_rgb) c = colour_value.eval(age);
 			c = {c[0] * c[3], c[1] * c[3], c[2] * c[3], 1};
 			break;
 		case 5: c = {c[0] * c[3] * p.intensity, c[1] * c[3] * p.intensity, c[2] * c[3] * p.intensity, 1}; break;
@@ -301,13 +303,15 @@ void ParticleRenderer::triangles(const game::World &world, const game::ParticleI
 	Batch &b = batches[{image(d.image), additive}];
 	b.tex = image(d.image);
 	b.additive = additive;
+	const auto bound = world.bound_colour(in.actor, d.color);
+	const de::ColorValue &colour_value = bound ? *bound : d.color;
 	const std::array<float, 4> *set_rgb = world.particles->value_color(d.color_ref);
 	const bool oriented = d.generator.channels[de::kChOrientation];
 	for (const game::Particle &p : in.drawn()) {
 		Vec c = local ? at.apply(p.pos) : p.pos;
 		float age = std::clamp(p.age, 0.0f, 1.0f);
-		std::array<float, 4> col = set_rgb ? *set_rgb : d.color.eval(age);
-		if (set_rgb && col[3] < 0) col[3] = d.color.eval(age)[3];
+		std::array<float, 4> col = set_rgb ? *set_rgb : colour_value.eval(age);
+		if (set_rgb && col[3] < 0) col[3] = colour_value.eval(age)[3];
 		std::array<float, 4> edge = {col[0], col[1], col[2], 0};
 		if (additive) {
 			col = {col[0] * col[3], col[1] * col[3], col[2] * col[3], 1};
@@ -511,7 +515,9 @@ void ParticleRenderer::draw(const game::World &world, const float *vp, const flo
 		b.tex = image(d.image);
 		b.additive = additive;
 		// The renderer's colour (DE_CRGBA::NormalizeAlpha for the additive blends).
-		std::array<float, 4> base = d.color.rgba;
+		const auto bound = world.bound_colour(in.actor, d.color);
+		const de::ColorValue &colour_value = bound ? *bound : d.color;
+		std::array<float, 4> base = colour_value.rgba;
 		const std::array<float, 4> *set_rgb = world.particles->value_color(d.color_ref);
 		if (set_rgb) base = {(*set_rgb)[0], (*set_rgb)[1], (*set_rgb)[2], (*set_rgb)[3] >= 0 ? (*set_rgb)[3] : base[3]};
 		if (additive) base = {base[0] * base[3], base[1] * base[3], base[2] * base[3], 1};
@@ -562,7 +568,7 @@ void ParticleRenderer::draw(const game::World &world, const float *vp, const flo
 			case 3: for (auto &x : col) x *= p.intensity; break;
 			case 4: col[3] *= age; break;
 			case 5: col[3] *= 1 - age; break;
-			case 7: col = set_rgb ? base : d.color.eval(age); break;
+			case 7: col = set_rgb ? base : colour_value.eval(age); break;
 			case 8:
 				for (int k = 0; k < 4; ++k) col[size_t(k)] = p.color[size_t(k)] * base[size_t(k)];
 				break;
