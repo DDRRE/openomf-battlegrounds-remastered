@@ -1214,6 +1214,9 @@ void register_core_natives(World &w) {
 	for (auto [k, what] : lasts) {
 		reg(k, [what](const NativeContext &c) { register_last_state(c.world, c.self(), what); });
 	}
+	// 2.151/2.172 set a server-side state-manager latch, cleared on state insertion.
+	// The shipped arbitration checks the saved state's own NoInterrupt bit, not this latch.
+	stub("CCreature::PendingUninterruptibleState()");
 	for (const char *k : {"COMF2Fighter::ResetCurrentHitList()", "CScene::PreCacheObject(class CObject)"}) {
 		stub(k);
 	}
