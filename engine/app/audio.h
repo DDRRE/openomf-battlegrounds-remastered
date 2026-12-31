@@ -7,7 +7,9 @@
 // from the playing voice.
 #pragma once
 
+#ifndef OPENBG_HOST_ONLY
 #include <SDL.h>
+#endif
 
 #include <array>
 #include <cstdio>
@@ -98,7 +100,9 @@ private:
 	void begin_stop(Element &e);
 	float element_progress(const Element &e) const;
 	bool element_playing(const Element &e) const;
+#ifndef OPENBG_HOST_ONLY
 	static void callback(void *self, Uint8 *stream, int len);
+#endif
 	// Mix (or with no output only advance) one voice.
 	static void mix_voice(Voice &v, float *out, int frames);
 	void advance(int frames);
@@ -108,7 +112,11 @@ public:
 private:
 	const de::Sound *sound(const de::World &data, const de::ObjectRef &r);
 
+#ifdef OPENBG_HOST_ONLY
+	static constexpr unsigned dev_ = 0;
+#else
 	SDL_AudioDeviceID dev_ = 0;
+#endif
 	bool offline_ = false;
 	int rate_ = 44100;
 	std::mutex lock_;

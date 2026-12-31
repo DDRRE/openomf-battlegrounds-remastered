@@ -14,11 +14,14 @@
 #include "de/lighting.h"
 #include "game/session.h"
 #include "game/perf.h"
+#ifndef OPENBG_HOST_ONLY
 #include "gl_util.h"
 #include "scene_lights.h"
+#endif
 
 namespace app {
 
+#ifndef OPENBG_HOST_ONLY
 namespace {
 
 // DE_CPilot::UserDefinedColor (OMF 0x3504c8e0): colour 0 is the pilot's faction's colour (+0x32c,
@@ -101,6 +104,7 @@ GameView::images_of(const game::GameObject *o) {
 	};
 }
 
+#endif
 Fighter &setup_fighter(game::World &world, const std::string &name, bool user, bool with_stats) {
 	const de::ObjectsFile *ff = world.data().file(name);
 	if (!ff) {
@@ -261,6 +265,7 @@ de::LiveFloat actor_values(const game::World &world, const game::GameObject *o) 
 	};
 }
 
+#ifndef OPENBG_HOST_ONLY
 void GameView::init_gl() {
 	overlay.load(world.data());
 	particles_r.load();
@@ -294,6 +299,7 @@ void GameView::init_gl() {
 	gl_ready_ = true;
 }
 
+#endif
 void GameView::wire_session() {
 	world.make_fighter = [this](const de::ObjectRef &actor, const std::string &title) -> game::GameObject * {
 		Fighter &nf = setup_fighter(world, actor, false, false);
@@ -312,6 +318,7 @@ void GameView::wire_session() {
 	};
 }
 
+#ifndef OPENBG_HOST_ONLY
 void GameView::load_arena(const std::string &stem, int environment) {
 	PERF_ZONE("draw.load_arena");
 	arena = stem;
@@ -354,6 +361,7 @@ void GameView::load_renderers() {
 	}
 }
 
+#endif
 de::Transform GameView::ear() const {
 	de::Transform e;
 	if (game::GameObject *sc = scene_camera()) return sc->world();
@@ -373,6 +381,7 @@ de::Transform GameView::ear() const {
 	return e;
 }
 
+#ifndef OPENBG_HOST_ONLY
 void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 	if (!gl_ready_) return;
 	// DE_CRenderer::ApplyOptions (Core 2.123 0x2018ae90): ForceReflections on the session's master description reflects whatever the option.
@@ -770,4 +779,5 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 	if (!capture_camera) overlay.draw(world, dw, dh);
 }
 
+#endif
 }  // namespace app

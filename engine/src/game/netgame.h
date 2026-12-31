@@ -36,6 +36,7 @@ struct NetOptions {
 	int budget = 16000;
 	std::string lobby;     // Network\Lobby Server, "host[:port]"; none by default
 	bool lan_only = false;  // Network\LAN Only: a hosted session is not listed on the lobby
+	std::string bind_ip;  // Exact address and port for a managed host. Empty preserves the GUI's port retries.
 	std::string host_key;  // Network\Host Key: the host identity's seed, hex
 	bool force_relay = false;  // OPENBG_FORCE_RELAY (tests): a lobby join skips the hole punch
 };
@@ -79,6 +80,8 @@ public:
 	State state() const { return state_; }
 	NetSession *session() { return net_.get(); }
 	net::EnetHost *transport() { return host_.get(); }
+	void drain() { accepting_ = false; }
+	size_t connected_players() const { return accepted_.size(); }
 	// Refusals and lost connections, for the user.
 	std::function<void(const std::string &title, const std::string &text)> notify;
 	// A client's session began (the front end closes its pages); the connection is gone.
@@ -92,6 +95,7 @@ private:
 	net::Address origin(net::EnetPeer *p) const;
 	World &w_;
 	State state_ = State::Idle;
+	bool accepting_ = true;
 	NetOptions opt_;
 	std::unique_ptr<net::EnetHost> host_;
 	std::unique_ptr<NetSession> net_;

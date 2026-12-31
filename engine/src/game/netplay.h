@@ -160,6 +160,10 @@ public:
 	// ForceClientsToLoad: status 101 to every client (0x0f).
 	void force_clients_to_load();
 	// LaunchRemoteUIManager on a remote client: the page opens there (0x03).
+	// Optional host-side answer for a server-owned setting (e.g. the
+	// dedicated host's arena). All player pickers stay with their clients.
+	bool dedicated = false;  // No client owns a local controller on this server.
+	std::function<bool(GameObject *)> host_choice;
 	void launch_remote_ui(SessionClient &c, GameObject *ui);
 	// A client's copy of a server page completed: the choice goes back (0x04).
 	void remote_ui_complete(GameObject *ui);

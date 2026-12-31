@@ -89,7 +89,8 @@ public:
 	};
 	// A server on `port` (0: any free one) for `max_peers` machines, or a client connecting to
 	// `to`. Null with `error` set when the socket cannot be opened; `in_use` tells a port taken.
-	static std::unique_ptr<EnetHost> listen(uint16_t port, size_t max_peers, std::string *error = nullptr, bool *in_use = nullptr);
+	static std::unique_ptr<EnetHost> listen(uint16_t port, size_t max_peers, std::string *error = nullptr, bool *in_use = nullptr,
+	                                      const std::string &bind_ip = {});
 	static std::unique_ptr<EnetHost> connect(const Address &to, std::string *error = nullptr);
 	// A client socket that connects later (connect_to), after a lobby's introduction.
 	static std::unique_ptr<EnetHost> client(std::string *error = nullptr);

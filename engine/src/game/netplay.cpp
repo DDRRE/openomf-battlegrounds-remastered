@@ -227,6 +227,7 @@ void NetSession::force_clients_to_load() {
 void NetSession::launch_remote_ui(SessionClient &c, GameObject *ui) {
 	SessionState *s = ui ? session_of_ui(w_, ui) : nullptr;
 	if (!session || !s) return;
+	if (host_choice && host_choice(ui)) return;
 	auto &u = s->ui[ui];
 	for (auto &p : peers_) {
 		if (p.client != top_client(&c)) continue;

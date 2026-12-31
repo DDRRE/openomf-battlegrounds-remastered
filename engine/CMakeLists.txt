@@ -2,6 +2,11 @@ cmake_minimum_required(VERSION 3.20)
 project(openbg LANGUAGES C CXX)
 option(OPENBG_PLAYERS_ONLY "Skip editor and editor dependencies" OFF)
 
+option(OPENBG_HOST_ONLY "Build the display-free match host without SDL or any graphics SDK" OFF)
+if(OPENBG_HOST_ONLY)
+	set(OPENBG_PLAYERS_ONLY ON)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -272,6 +277,18 @@ target_link_libraries(editor-har-import-tests PRIVATE editor-core game)
 add_test(NAME editor-har-import COMMAND editor-har-import-tests "${OPENBG_DATA_DIR}")
 
 endif()
+# Same command-line session, game scripts, mixer bookkeeping and network
+# transport as the GUI. No dependency on a display server or audio device.
+add_executable(openbg-host app/host_options.cpp app/host_control.cpp app/frontend.cpp app/game_view.cpp app/audio.cpp app/music_player.cpp)
+target_compile_definitions(openbg-host PRIVATE OPENBG_HOST_ONLY=1)
+target_link_libraries(openbg-host PRIVATE game dmusic ZLIB::ZLIB)
+if(WIN32)
+	target_sources(openbg-host PRIVATE ${OPENBG_WINDOWS_RESOURCES})
+endif()
+if(OPENBG_HOST_ONLY)
+	return()
+endif()
+
 # Native viewer (SDL2 + OpenGL 4.1 core).
 if(NOT TARGET SDL2::SDL2)
 	find_package(SDL2 REQUIRED)

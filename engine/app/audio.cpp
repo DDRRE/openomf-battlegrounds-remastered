@@ -11,6 +11,9 @@
 namespace audio {
 
 bool Mixer::open() {
+#ifdef OPENBG_HOST_ONLY
+	return false;
+#else
 	if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return false;
 	SDL_AudioSpec want{}, have{};
 	want.freq = 44100;
@@ -29,6 +32,7 @@ bool Mixer::open() {
 	}
 	SDL_PauseAudioDevice(dev_, 0);
 	return true;
+#endif
 }
 
 void Mixer::open_offline(int rate) {
@@ -47,13 +51,17 @@ void Mixer::pump(int frames) {
 }
 
 Mixer::~Mixer() {
+#ifndef OPENBG_HOST_ONLY
 	if (dev_) SDL_CloseAudioDevice(dev_);  // before the music player goes
+#endif
 	if (record_) fclose(record_);
 }
 
+#ifndef OPENBG_HOST_ONLY
 void Mixer::callback(void *self, Uint8 *stream, int len) {
 	static_cast<Mixer *>(self)->mix(reinterpret_cast<float *>(stream), len / int(sizeof(float) * 2));
 }
+#endif
 
 void Mixer::mix_voice(Voice &v, float *out, int frames) {
 	if (!v.playing || !v.sound) return;
