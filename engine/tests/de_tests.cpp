@@ -445,6 +445,15 @@ int main(int argc, char **argv) {
 	test_stream_connections();
 	if (argc > 1) {
 		try {
+			// Engine is optional. A missing cursor uses the operating system's pointer.
+			const std::filesystem::path dir(argv[1]);
+			const auto cursor = de::read_game_cursor(dir);
+			for (const auto &alias : {dir / "", dir / "."}) {
+				const auto other = de::read_game_cursor(alias);
+				CHECK(cursor.width == other.width && cursor.height == other.height);
+				CHECK(cursor.hot_x == other.hot_x && cursor.hot_y == other.hot_y);
+				CHECK(cursor.rgba == other.rgba);
+			}
 			test_creature(argv[1]);
 			test_creature_toc(argv[1]);
 			test_write_creature(argv[1]);
