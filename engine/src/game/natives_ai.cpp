@@ -14,6 +14,7 @@
 #include <cstring>
 
 #include "de/contents.h"
+#include "de/value.h"
 #include "game/navigation.h"
 #include "game/observer.h"
 #include "game/runtime.h"
@@ -224,6 +225,48 @@ Pilot *pilot_of(GameObject *o) {
 		if (ch->pilot) return ch->pilot;
 	}
 	return nullptr;
+}
+
+// The last faction contents chunk stores its primary colour as an advanced reference.
+static std::optional<std::array<float, 3>> faction_colour(const GameObject *faction) {
+	if (!faction || !faction->file) return std::nullopt;
+	using Colour = std::array<float, 3>;
+	static std::map<std::pair<uint64_t, uint32_t>, std::optional<Colour>> colours;
+	const auto [entry, inserted] = colours.try_emplace({faction->file->serial(), faction->index});
+	if (!inserted) return entry->second;
+	try {
+		de::Contents contents(faction->file->object_data(faction->file->objects()[faction->index]).contents);
+		size_t body = 0;
+		int version = -1;
+		while (contents.remaining() > 1) {
+			de::Chunk chunk = de::begin_chunk(contents);
+			if (chunk.end > contents.size() || chunk.end < contents.pos()) break;
+			version = chunk.version;
+			body = contents.pos();
+			contents.seek(chunk.end);
+		}
+		if (version == 1) {
+			contents.seek(body);
+			const auto colour = de::read_embedded_color(contents).rgba;
+			entry->second = Colour{colour[0], colour[1], colour[2]};
+		}
+	} catch (const std::exception &) {
+	}
+	return entry->second;
+}
+
+std::optional<std::array<std::array<float, 3>, 3>> fighter_paint(World &world, GameObject *object) {
+	const Pilot *pilot = pilot_of(object);
+	if (!pilot) return std::nullopt;
+	auto paint = pilot->colours;
+	if (auto *fighter = fighter_of(object)) {
+		for (const auto *child : fighter->children) {
+			if (!child->is("Actor\\Creature\\Pilot") || !child->faction) continue;
+			if (auto primary = faction_colour(world.object(child->faction))) paint[0] = *primary;
+			break;
+		}
+	}
+	return paint;
 }
 
 namespace {
@@ -1049,6 +1092,19 @@ void register_ai_natives(World &w) {
 	reg("CPilot::SetFaction(class CFaction)", [](const NativeContext &c) {
 		GameObject *f = c.arg_object(0);
 		if (auto *o = c.self()) o->faction = f ? f->handle : 0;
+	});
+	const auto write_colour = [](const NativeContext &c, const std::array<float, 3> &rgb) {
+		if (const auto out = c.arg<uint32_t>(1)) {
+			for (uint32_t i = 0; i < rgb.size(); ++i) c.mem().set<float>(out + i * 4, rgb[i]);
+			c.mem().set<float>(out + 12, 1.f);
+		}
+	};
+	// 2.172 OMF 0x10753200 and 0x1072ce50 both ignore the requested slot.
+	reg("CFaction::GetColor(int,class CColorRGBA)", [write_colour](const NativeContext &c) {
+		if (auto *faction = c.self()) write_colour(c, faction_colour(faction).value_or(std::array{1.f, 1.f, 1.f}));
+	});
+	reg("COMF2Fighter::GetColor(int,class CColorRGBA)", [write_colour](const NativeContext &c) {
+		if (auto paint = fighter_paint(c.world, c.self())) write_colour(c, (*paint)[0]);
 	});
 	// PhotoCaller (0x35051ba0): +0x30c, from DE_CFaction::ObjProcessReferences (0x35051ef0): after
 	// the creature's references, a v1 chunk [BOOL][photo reference][RGBA advanced reference].

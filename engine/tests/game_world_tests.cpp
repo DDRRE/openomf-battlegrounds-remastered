@@ -30,6 +30,45 @@ void set_float(game::World &w, const game::GameObject *holder, const std::string
 
 // World::held_value: the value a light's reference reads (the super fireball's ExplosionActor
 // reading the fireball's LightColorModulate after it is detached).
+void test_primary_colour(game::World &w) {
+	static vm::ScriptClass cls = [] {
+		vm::ScriptClass script;
+		script.code.classes.push_back({"COMF2Fighter", 0});
+		script.code.classes.push_back({"CFaction", 0});
+		script.code.intrinsics.push_back({0, "GetColor(int,class CColorRGBA)"});
+		script.code.intrinsics.push_back({1, "GetColor(int,class CColorRGBA)"});
+		return script;
+	}();
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cls = &cls;
+	method.cm = &compiled;
+	vm::Instance instance{};
+	auto &mem = w.memory();
+	vm::Executor exec(mem, w, instance, 4096);
+	exec.start(method);
+	const uint32_t args = mem.alloc(12);
+	const uint32_t out = mem.alloc(16);
+	game::Pilot pilot;
+	pilot.colours[0] = {0.2f, 0.4f, 0.6f};
+	auto *fighter = w.create_child(nullptr, "Fighter", "Actor");
+	fighter->fighter = true;
+	fighter->pilot = &pilot;
+	auto *faction = w.create_child(nullptr, "Faction", "Actor");
+	auto colour = [&](uint32_t intrinsic, game::GameObject *object) {
+		mem.set<uint32_t>(args, object->handle);
+		mem.set<int32_t>(args + 4, 2);
+		mem.set<uint32_t>(args + 8, out);
+		mem.set<float>(out + 12, 0.5f);
+		w.intrinsic(exec, intrinsic, args);
+		return std::array{mem.get<float>(out), mem.get<float>(out + 4), mem.get<float>(out + 8), mem.get<float>(out + 12)};
+	};
+	check(colour(0, fighter) == std::array{0.2f, 0.4f, 0.6f, 1.f}, "fighter GetColor writes opaque primary regardless of requested slot");
+	check(colour(1, faction) == std::array{1.f, 1.f, 1.f, 1.f}, "faction GetColor uses opaque white without a colour");
+	w.destroy(fighter);
+	w.destroy(faction);
+}
+
 void test_held_value(game::World &w) {
 	// A stand-in for the data file: held_value only compares file and index.
 	static const int file_tag = 0;
@@ -477,6 +516,10 @@ int main() {
 		test_scene_lists(w);
 		test_remove_event_relays(w);
 		test_session_actor_in_focus(w);
+	}
+	{
+		game::World w(dir);
+		test_primary_colour(w);
 	}
 	{
 		game::World w(dir);

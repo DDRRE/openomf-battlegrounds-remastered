@@ -1215,6 +1215,8 @@ void register_need_natives(World &w);
 void register_music_natives(World &w);
 // The pilot behind a pilot object or a fighter (the fighter's own, else a child pilot's).
 Pilot *pilot_of(GameObject *o);
+// Fighter paint, with the faction overriding the pilot's primary colour.
+std::optional<std::array<std::array<float, 3>, 3>> fighter_paint(World &world, GameObject *object);
 void register_simple_physics_natives(World &w);
 // A CData's bytes (DE_CDataBlock), by its block in script memory.
 std::vector<uint8_t> &cdata_bytes(World &w, uint32_t block);
