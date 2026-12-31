@@ -415,6 +415,13 @@ void register_core_natives(World &w) {
 		c.ret_f32(std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]));
 	});
 
+	// VectorGetYRotationCaller (2.172 Core 0x2014deb0): radians, with the atan2 result
+	// rounded to float before adding the original offset (0x3fc90fe0).
+	reg("CObject::CVector::float GetYRotation()", [](const NativeContext &c) {
+		auto v = read_vec(c.mem(), c.self_handle());
+		c.ret_f32(float(std::atan2(double(v[2]), double(v[0]))) + 1.5707969665527344f);
+	});
+
 	// --- Math helpers (CObject statics; SmoothFastToStopCaller etc.) -----------------------
 	reg("CObject::float SmoothFastToStop(float)", [](const NativeContext &c) {
 		float x = c.arg<float>(0);
@@ -1197,6 +1204,17 @@ void register_core_natives(World &w) {
 			fprintf(stderr, "\n");
 		}
 		c.ret_bool(ok);
+	});
+
+	// IsCurrentStateNameCaller (2.172 Creature 0x10214580): IsPrefix on the saved
+	// state (+0xf0), short signature (+0x98). The query bytes are sign extended.
+	reg("CCreature::bool IsCurrentStateName(string)", [](const NativeContext &c) {
+		auto *o = c.self();
+		auto *m = o && o->brain && o->brain->exec ? o->brain->exec->state() : nullptr;
+		auto prefix = c.arg_string(0);
+		bool match = m && m->cm && m->cm->name.starts_with(prefix);
+		for (unsigned char ch : prefix) if (ch >= 0x80) match = false;
+		c.ret_bool(match);
 	});
 
 	// --- Pilot stats (neutral until pilot descriptions are decoded) -------------------------------
