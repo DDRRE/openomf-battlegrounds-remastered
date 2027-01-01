@@ -21,6 +21,7 @@
 //
 // MOUSE="x,y@frame;down@frame;up@frame;key@frame;esc@frame;char c@frame;wheel n@frame;..." scripts the mouse (and Enter, Esc, a character key, the wheel) in screenshot runs (x, y fractions
 // of the window, y down); SHOTS="40,80" also writes <out>-<frame>.png.
+#ifndef OPENBG_HOST_ONLY
 #include <SDL.h>
 #include "gamepad.h"
 #include "pad_driver.h"
@@ -29,6 +30,10 @@
 #include "desktop_capture.h"
 #include "pad_menu.h"
 #include "pad_stick_moves.h"
+#else
+#include <csignal>
+#include <limits>
+#endif
 #include <cstdlib>
 
 #include <algorithm>
@@ -59,16 +64,23 @@
 #include "game/ui.h"
 #include "audio.h"
 #include "game_view.h"
+#ifndef OPENBG_HOST_ONLY
 #include "gl_util.h"
 #include "gl_window.h"
+#include "game_cursor.h"
+#include "window_icon.h"
 #include "overlay.h"
 #include "particles_gl.h"
 #include "render.h"
 #include "scene_lights.h"
+#endif
 #include "vm/disasm.h"
 
-namespace {
+#ifdef OPENBG_HOST_ONLY
+#include "host_control.h"
+#endif
 
+namespace {
 #ifdef _WIN32
 constexpr char kAddonSeparator = ';';
 #else
@@ -152,7 +164,7 @@ void print_state(game::World &world, int fr) {
 
 }  // namespace
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(OPENBG_HOST_ONLY)
 // On laptops with an integrated and a discrete GPU (NVIDIA Optimus, AMD switchable graphics), the
 // drivers run an executable exporting these on the discrete GPU; otherwise Windows usually picks
 // the integrated one.
@@ -167,6 +179,20 @@ int main(int argc, char **argv) {
 #ifndef _WIN32
 	setvbuf(stdout, nullptr, _IOLBF, 0);  // Windows: unbuffered (init_platform)
 #endif
+#ifdef OPENBG_HOST_ONLY
+	hosting::Control runtime;
+	if (auto code = runtime.parse(argc, argv)) return *code;
+	auto &opts = runtime.options;
+	auto &data = opts.data, &launch = opts.match, &join = opts.join;
+	auto &choose = opts.choose;
+	auto &extra_addons = opts.addons;
+	constexpr bool headless = true, no_mods = true;
+	const bool host = opts.host, dedicated = opts.dedicated;
+	int frames = opts.frames, port = opts.port, start_match = -1;
+	const char *shot = nullptr;
+	std::string lobby, mods_file, replay_path;
+	std::vector<std::string> highlight;
+#else
 	// OPENBG_TEST_CRASH=segv|throw|abort: crash on purpose, to check the crash report (init_platform).
 	if (const char *c = getenv("OPENBG_TEST_CRASH")) {
 		if (!strcmp(c, "segv")) *static_cast<volatile int *>(nullptr) = 1;
@@ -234,13 +260,18 @@ int main(int argc, char **argv) {
 			if (i + 1 < argc && argv[i + 1][0] != '-') frames = atoi(argv[++i]);
 		}
 	}
+#endif
 	{
 		std::vector<std::filesystem::path> addons;
 		if (!no_mods && (!mods_file.empty() || (!shot && !headless))) {
 			auto mods = de::read_mods(mods_file.empty() ? de::default_mods_file() : std::filesystem::path(mods_file));
 			addons = de::mods_to_load(mods, [](const std::string &m) { fprintf(stderr, "mods: %s\n", m.c_str()); });
 		}
+#ifdef OPENBG_HOST_ONLY
+		std::vector<std::filesystem::path> explicit_addons;
+#else
 		auto explicit_addons = de::addon_paths();
+#endif
 		explicit_addons.insert(explicit_addons.end(), extra_addons.begin(), extra_addons.end());
 		for (const auto &e : explicit_addons) {
 			std::erase_if(addons, [&](const std::filesystem::path &a) { return a.filename() == e.filename(); });
@@ -340,6 +371,10 @@ int main(int argc, char **argv) {
 				p = q + 1;
 			}
 		}
+#ifdef OPENBG_HOST_ONLY
+		if (auto code = runtime.configure(world)) return *code;
+		app.cast_presets = choose;
+#endif
 		app.apply_settings();
 		// OPENBG_ALL_AI=1: every fighter, the user's too, is its pilot's AI's (as openbg-net's), for whole network matches.
 		world.all_ai = getenv("OPENBG_ALL_AI") != nullptr;
@@ -375,6 +410,11 @@ int main(int argc, char **argv) {
 				if (!seed.empty()) app.set_registry_string("Network\\Host Key", seed);
 			}
 			game::NetOptions o = game::net_options(world.registry);
+#ifdef OPENBG_HOST_ONLY
+			o.bind_ip = opts.bind;
+			o.lan_only = true;
+			o.lobby.clear();
+#endif
 			if (port > 0 && port < 65536) o.port = uint16_t(port);
 			if (!lobby.empty()) o.lobby = lobby, o.lan_only = false;
 			return o;
@@ -411,10 +451,12 @@ int main(int argc, char **argv) {
 		app.set_active(app.backdrop, false);
 		app.set_active(app.main_frame, false);
 		app::GameView view(world);
+#ifndef OPENBG_HOST_ONLY
 		struct RenderTarget {
 			GLuint fbo = 0, tex = 0, depth = 0;
 		};
 		std::map<uint32_t, RenderTarget> render_targets;  // by image handle
+#endif
 		view.wire_session();
 		// DE_COMF2Manager::ProcessEvent on the session chooser's Complete (FINDINGS 125): a session
 		// from the chosen master description's resource (its master modifier), a local
@@ -434,25 +476,52 @@ int main(int argc, char **argv) {
 			int max_clients = atoi(app.registry_string("Network\\Max Clients").c_str());
 			ss.max_player_clients = single_player ? 20 : max_clients > 0 ? max_clients : 16;
 			game::SessionState *sp = &ss;
-			auto begin = [&world, &app, sp, single_player] {
+			bool local_client = true;
+#ifdef OPENBG_HOST_ONLY
+			local_client = !dedicated || single_player;
+#endif
+			auto begin = [&world, &app, sp, single_player, local_client] {
 				for (auto &s : world.sessions) {
 					if (s.get() == sp) world.session = s;
 				}
 				if (world.session.get() != sp) return;
 				// DE_CClient::SetAsUserControlled (Core 0x701f4c70): online, a set Network\Player Name renames it.
 				const std::string player = single_player ? std::string() : app.registry_string("Network\\Player Name");
-				game::add_client(world, true, player.empty() ? "User" : player);
+				if (local_client) game::add_client(world, true, player.empty() ? "User" : player);
 				game::begin_session(world);
-				app.set_registry_bool("SinglePlayerPlayed", true);
+				if (local_client) app.set_registry_bool("SinglePlayerPlayed", true);
 			};
 			if (!single_player) {
 				std::string error;
 				if (netgame.state() != game::NetGame::State::Idle) netgame.close();
 				if (!netgame.host(ss, net_options(), &error)) {
+#ifdef OPENBG_HOST_ONLY
+					throw std::runtime_error(error);
+#else
 					app.notify("WinSock", error);
 					game::end_session(world, ss);
 					return nullptr;
+#endif
 				}
+#ifdef OPENBG_HOST_ONLY
+				if (dedicated) {
+					netgame.session()->dedicated = true;
+					netgame.session()->host_choice = [&](game::GameObject *ui) {
+						auto *s = game::session_of_ui(world, ui);
+						if (!s) return false;
+						auto &u = s->ui.at(ui);
+						if (u.description != "Choose Environment") return false;
+						for (const auto &id : u.pool) {
+							auto d = world.data().by_guid(id);
+							if (!d || opts.arena != d.info().name) continue;
+							printf("server chose arena %s\n", d.info().name.c_str());
+							game::complete_ui(world, ui, id);
+							return true;
+						}
+						throw std::runtime_error("The selected arena is unavailable for this match.");
+					};
+				}
+#endif
 			}
 			if (app.satisfy_master_requirements(ss, begin)) begin();
 			return sp;
@@ -537,7 +606,7 @@ int main(int argc, char **argv) {
 				fprintf(stderr, "no match named %s\n", launch.c_str());
 				return 1;
 			}
-			app.launch_session(d, !host);
+			if (!app.launch_session(d, !host)) return 1;
 		} else if (!join.empty()) {
 			std::string error;
 			if (!netgame.join(join, net_options(), &error)) {
@@ -710,7 +779,11 @@ int main(int argc, char **argv) {
 				for (game::GameObject *r : world.scene_roots) find(r);
 			}
 			// OPENBG_DEBUG_REGISTRY=1 prints each registry value as it changes (testing unlocks).
+#ifdef OPENBG_HOST_ONLY
+			constexpr bool debug_registry = false;  // Never dump server settings or credentials.
+#else
 			static const bool debug_registry = getenv("OPENBG_DEBUG_REGISTRY") != nullptr;
+#endif
 			if (debug_registry && world.registry != traced_registry) {
 				for (auto &[k, v] : world.registry) {
 					auto it = traced_registry.find(k);
@@ -799,6 +872,27 @@ int main(int argc, char **argv) {
 				world.autopaused = app.autopaused();
 				{ PERF_ZONE("frame.world_tick"); world.tick(netgame.frame_ms(step)); }
 				netgame.update();
+#ifdef OPENBG_HOST_ONLY
+				if (getenv("OPENBG_HOST_TRACE") && fr % 10 == 0) {
+					fprintf(stderr,"[flow %d] %s",fr,app.current ? app.current->name.c_str() : "-");
+					for (auto &ss : world.sessions) {
+						fprintf(stderr," session=%s,%d,%d",ss->obj->name.c_str(),ss->begun,ss->net_status);
+						for (auto &c : ss->clients) fprintf(stderr," client=%d,%d,%d,%d",c->user,c->local,c->active,c->slot ? c->slot->index : -1);
+						for (auto &[o,n] : ss->nodes) {
+							if (n->slot && !n->slot->client) continue;
+							for (auto *b:world.brain_list(n->obj)) {
+								auto *m=b->exec ? b->exec->current_state() : nullptr;
+								if (m) fprintf(stderr," %s",m->cm->signature.c_str());
+							}
+						}
+					}
+					fprintf(stderr,"\n");
+				}
+				if (!runtime.step(netgame, world, fr + 1)) {
+					frames = fr + 1;
+					break;
+				}
+#endif
 				if (perf::enabled() && fr > 0 && fr % 600 == 0) {
 					static auto perf_t0 = std::chrono::steady_clock::now();
 					double perf_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - perf_t0).count();
@@ -829,6 +923,9 @@ int main(int argc, char **argv) {
 				}
 				world.sound_requests.clear();
 			}
+#ifdef OPENBG_HOST_ONLY
+			runtime.stop(frames);
+#endif
 			if (game::NetSession *n = netgame.session()) {
 				auto &c = game::net_counters(world);
 				const double secs = std::max(1.0, frames * game::World::kFrameMs / 1000.0);
@@ -848,6 +945,7 @@ int main(int argc, char **argv) {
 			return 0;
 		}
 
+#ifndef OPENBG_HOST_ONLY
 		pad::select_driver();
 		SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO);
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
@@ -879,6 +977,9 @@ int main(int argc, char **argv) {
 		        (const char *)glGetString(GL_VERSION));
 		app.key_name = [](int sc) { return std::string(SDL_GetScancodeName(SDL_Scancode(sc))); };
 		SDL_StartTextInput();
+		game_icon::WindowIcon window_icon;
+		if (!shot) window_icon.set(win, world.data().dir());
+		auto cursor = shot ? app::GameCursor{} : app::activate_game_cursor(world.data().dir());
 		SDL_GL_SetSwapInterval(1);
 		if (shot) glu::offscreen(W, H);
 		view.init_gl();
@@ -1452,14 +1553,20 @@ int main(int argc, char **argv) {
 		capture_two.detach();
 		capture_pad.detach();
 		controller.stop();
+		cursor.reset();
 		SDL_DestroyWindow(win);
 		SDL_Quit();
 		if (shot) {
 			for (auto &l : world.log) printf("log: %s\n", l.c_str());
 			for (auto &[k, n] : world.missing()) printf("missing native: %s (%llu calls)\n", k.c_str(), (unsigned long long)n);
 		}
+#endif
 	} catch (const std::exception &e) {
+#ifdef OPENBG_HOST_ONLY
+		runtime.failed(e.what());
+#else
 		fprintf(stderr, "error: %s\n", e.what());
+#endif
 		return 1;
 	}
 	return 0;

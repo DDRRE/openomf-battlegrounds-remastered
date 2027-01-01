@@ -140,7 +140,10 @@ std::filesystem::path known_folder(REFKNOWNFOLDERID id, const wchar_t *fallback_
 
 }  // namespace
 
-std::filesystem::path user_data_dir() { return known_folder(FOLDERID_RoamingAppData, L"APPDATA") / L"openbg"; }
+std::filesystem::path user_data_dir() {
+	if (const wchar_t *dir = _wgetenv(L"OPENBG_PROFILE_DIR"); dir && *dir) return dir;
+	return known_folder(FOLDERID_RoamingAppData, L"APPDATA") / L"openbg";
+}
 
 std::filesystem::path pictures_dir() { return known_folder(FOLDERID_Pictures, L"USERPROFILE"); }
 
@@ -163,6 +166,7 @@ std::filesystem::path pictures_dir() {
 }
 
 std::filesystem::path user_data_dir() {
+	if (const char *dir = getenv("OPENBG_PROFILE_DIR"); dir && *dir) return dir;
 	const char *home = getenv("HOME");
 	std::filesystem::path base = home ? home : ".";
 #ifdef __APPLE__

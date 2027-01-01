@@ -63,12 +63,9 @@ std::map<const ENetHost *, EnetHost *> g_hosts;
 uint8_t channel_id(Channel ch) { return ch == Channel::Reliable ? 0 : 1; }
 
 // WSAEADDRINUSE / EADDRINUSE from a bind of our own (ENet keeps no error).
-bool port_taken(uint16_t port) {
+bool port_taken(const ENetAddress &a) {
 	ENetSocket s = enet_socket_create(ENET_SOCKET_TYPE_DATAGRAM);
 	if (s == ENET_SOCKET_NULL) return false;
-	ENetAddress a{};
-	a.host = ENET_HOST_ANY;
-	a.port = port;
 	bool taken = false;
 	if (enet_socket_bind(s, &a) != 0) {
 #ifdef _WIN32
@@ -207,7 +204,7 @@ bool EnetHost::filtered(const Address &from) {
 
 void EnetHost::sent_to(const Address &a) { sent_to_[a] = enet_time_get(); }
 
-std::unique_ptr<EnetHost> EnetHost::listen(uint16_t port, size_t max_peers, std::string *error, bool *in_use) {
+std::unique_ptr<EnetHost> EnetHost::listen(uint16_t port, size_t max_peers, std::string *error, bool *in_use, const std::string &bind_ip) {
 	if (in_use) *in_use = false;
 	if (!init()) {
 		if (error) *error = "The network could not be started.";
@@ -215,12 +212,16 @@ std::unique_ptr<EnetHost> EnetHost::listen(uint16_t port, size_t max_peers, std:
 	}
 	ENetAddress a{};
 	a.host = ENET_HOST_ANY;
+	if (!bind_ip.empty() && enet_address_set_host_ip(&a,bind_ip.c_str()) < 0) {
+		if (error) *error = "Invalid IPv4 bind address";
+		return nullptr;
+	}
 	a.port = port;
 	std::unique_ptr<EnetHost> h(new EnetHost);
 	h->host_ = enet_host_create(&a, max_peers, kChannels, 0, 0);
 	if (!h->host_) {
 		if (error) *error = "Port " + std::to_string(port) + " could not be opened; another program may be using it.";
-		if (in_use) *in_use = port_taken(port);
+		if (in_use) *in_use = port_taken(a);
 		return nullptr;
 	}
 	{

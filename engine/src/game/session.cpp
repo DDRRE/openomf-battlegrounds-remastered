@@ -1305,6 +1305,7 @@ void register_session_natives(World &w) {
 		if (!sl) return;
 		sl->creature = c.arg_object(0);
 		if (sl->creature) {
+			net_fighter_owned(c.world, sl->creature, sl->index);
 			if (SessionState *s = S(c); s && !sl->creature->parent) c.world.root_session[sl->creature] = s->obj;
 			// The creature is in the scene now (its controller made, its scripts -- and its
 			// pilot's, HUD's... -- started, the fighter's entry at once as AssureActivated does);
@@ -1640,7 +1641,23 @@ void register_session_natives(World &w) {
 		auto *s = S(c);
 		return s ? s->client_of(c.self()) : nullptr;
 	};
-	reg("CClient::bool IsUserControlled()", [client](const NativeContext &c) { auto *cl = client(c); c.ret_bool(cl && cl->user); });
+	reg("CClient::bool IsUserControlled()", [client](const NativeContext &c) {
+		auto *cl = client(c);
+		// The match scripts ask this client question to count human competitors.
+		// On a dedicated host they are all remote. Slot focus, camera and local
+		// input ownership still use the original local user flag.
+		bool player = cl && cl->user;
+		if (cl && cl->active && !cl->local) {
+			auto *net = net_session(c.world);
+			if (net && net->dedicated) {
+				auto *owner = cl->master ? cl->master : cl;
+				for (auto &p : net->peers()) {
+					if (p.client == owner) player = true;
+				}
+			}
+		}
+		c.ret_bool(player);
+	});
 	// DE_CClient::Ping (Core 0x701f5050): the node's round trip, else the server's last 0x0c (+0x70).
 	reg("CClient::int Ping()", [client](const NativeContext &c) {
 		auto *cl = client(c);

@@ -51,6 +51,8 @@
 #include "glow.h"
 #include "game_view.h"
 #include "gl_window.h"
+#include "game_cursor.h"
+#include "window_icon.h"
 #include "de/lighting.h"
 
 namespace {
@@ -831,6 +833,9 @@ int main(int argc, char **argv) {
 		                                        SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI | (shot ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN), &ctx);
 		if (!glu::load_gl()) throw std::runtime_error("OpenGL 4.1 is required; update your graphics driver");
 		SDL_GL_SetSwapInterval(1);
+		game_icon::WindowIcon window_icon;
+		if (!shot) window_icon.set(win, world.data().dir());
+		auto cursor = shot ? app::GameCursor{} : app::activate_game_cursor(world.data().dir());
 		if (shot) {
 			glu::offscreen(W, H);
 		}
@@ -1008,6 +1013,7 @@ int main(int argc, char **argv) {
 		capture_two.detach();
 		capture_pad.detach();
 		controller.stop();
+		cursor.reset();
 		SDL_DestroyWindow(win);
 		SDL_Quit();
 	} catch (const std::exception &e) {
