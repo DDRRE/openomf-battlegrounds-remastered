@@ -1,5 +1,7 @@
 # Local fighter input and airborne guidance
 
+The reproduction script requires Python 3.9 or later.
+
 In solo Turbo Practice choose Milano and Pyros. Close the distance. Release forward, then press right kick and left kick. The target should leave the floor and the attacker should follow it. Step forward into a light right punch. Release, tap forward, release and press forward with left punch for the left Fire Spin. The approach and the punch side matter. A neutral heavy right punch uses a different recovery window.
 
 A 2.172 retail trace placed the early left kick 36 device polls after the right kick. With input ages advancing on faster fighter updates, the port expired that edge before the fighter accepted it. Retaining the edge alone left a low hop because the victim's attack value had lost its owner. The original get-hit script uses that owner to guide the striker. The restored guide handles momentum and temporary gravity recovery when following an airborne fighter.

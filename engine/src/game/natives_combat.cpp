@@ -523,7 +523,7 @@ void World::guide(GameObject &o) {
 	auto l = t.inverse_rotate({tp[0] - t.t[0], tp[1] - t.t[1], tp[2] - t.t[2]});
 	float dist = length(l);
 	if (dist > 200 || dist < 1e-4f) return;
-	std::array<float, 3> step = dist <= 15.0f ? std::array<float, 3>{0, 0, 0} : l;
+	std::array<float, 3> step = dist <= (o.on_floor ? 11.75f : 15.0f) ? std::array<float, 3>{0, 0, 0} : l;
 	std::array<float, 3> n{l[0] / dist, l[1] / dist, l[2] / dist};
 	if (n[2] < 0) return;
 	float f;
@@ -554,7 +554,7 @@ void World::guide(GameObject &o) {
 		}
 	} else {
 		f = n[2] * (1 - dist / 100) * o.guide_power;
-		float k = f * 0.5f;
+		float k = f * 0.75f;
 		step = {step[0] * k, step[1] * k, step[2] * k};
 	}
 	if (move) {
@@ -759,9 +759,13 @@ void register_combat_natives(World &w) {
 	});
 	// IsPopupCaller (OMF 0x10712da0): reaction 100/101, or transferred momentum Y above 0.01.
 	reg("CObject::CAttackInfo::bool IsPopup()", [=](const NativeContext &c) {
-		uint32_t a = info_of(c);
-		uint32_t r = c.mem().get<uint32_t>(a + kReactionType);
-		c.ret_bool(r == 0x65 || r == 100 || c.mem().get<float>(a + kTransferedMomentum + 4) > 0.01);
+		const uint32_t a = info_of(c);
+		if (!a) {
+			c.ret_bool(false);
+			return;
+		}
+		const uint32_t reaction = c.mem().get<uint32_t>(a + kReactionType);
+		c.ret_bool(reaction == 101 || reaction == 100 || c.mem().get<float>(a + kTransferedMomentum + 4) > 0.01f);
 	});
 	// AddAttackType*Caller / IsAttackType*Caller (OMF 0x10713240..0x107133d0): bits of +0x4c;
 	// ClearAttackTypeCaller zeroes it. Light has only IsAttackTypeLight (0x107132f0).
