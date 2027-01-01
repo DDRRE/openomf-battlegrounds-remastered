@@ -25,6 +25,7 @@
 #include <SDL.h>
 #include "gamepad.h"
 #include "pad_driver.h"
+#include "couch_ipc.h"
 #include "pad_capture.h"
 #include "play_controls.h"
 #include "desktop_capture.h"
@@ -226,12 +227,14 @@ int main(int argc, char **argv) {
 	std::string join;  // --join: the server to join at once
 	int port = 0;      // --port
 	std::string lobby;  // --lobby: the lobby server, for this run
+	std::string local_seat;
 	int shot_w = 1024, shot_h = 768;  // --size WxH: a screenshot run's frame
 	bool no_mods = false;
 	std::string mods_file;
 	std::vector<std::filesystem::path> extra_addons;  // --addon
 	for (int i = 2; i < argc; ++i) {
 		if (!strcmp(argv[i], "--screenshot") && i + 1 < argc) shot = argv[++i];
+		else if (!strcmp(argv[i], "--local-seat") && i + 1 < argc) local_seat=argv[++i];
 		else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--size") && i + 1 < argc) sscanf(argv[++i], "%dx%d", &shot_w, &shot_h);
 		else if (!strcmp(argv[i], "--launch") && i + 1 < argc) launch = argv[++i];
@@ -340,6 +343,11 @@ int main(int argc, char **argv) {
 	};
 	try {
 		fprintf(stderr, "Loading game data from %s (this takes a while)...\n", data.c_str());
+#ifndef OPENBG_HOST_ONLY
+		if (!local_seat.empty() && (shot || headless || join.empty() || !no_mods))
+			throw std::runtime_error("a local seat requires a live unmodified client and a host");
+		couch::Client seat(local_seat);
+#endif
 		game::World world(data);
 		// DE_GLOBAL::SystemInit: srand(time(NULL)), and SystemTime is the wall clock. Screenshot and
 		// headless runs keep the CRT's start value (1) and 20 ms a frame so they repeat; OPENBG_SEED
@@ -374,6 +382,11 @@ int main(int argc, char **argv) {
 #ifdef OPENBG_HOST_ONLY
 		if (auto code = runtime.configure(world)) return *code;
 		app.cast_presets = choose;
+#else
+		if (seat) {
+			world.registry["Network\\LAN Only"]="1";
+			world.registry["Preferences\\Renderer\\Full Screen"]="0";
+		}
 #endif
 		app.apply_settings();
 		// OPENBG_ALL_AI=1: every fighter, the user's too, is its pilot's AI's (as openbg-net's), for whole network matches.
@@ -946,7 +959,7 @@ int main(int argc, char **argv) {
 		}
 
 #ifndef OPENBG_HOST_ONLY
-		pad::select_driver();
+		if (!seat) pad::select_driver();
 		SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO);
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
@@ -964,12 +977,13 @@ int main(int argc, char **argv) {
 		}
 		std::sort(app.resolutions.begin(), app.resolutions.end());
 		// Preferences\Renderer\Resolution X / Y (the Video panel's; the next start) and Full Screen.
-		const int W = shot ? std::max(320, shot_w) : std::max(320, app.render_started.res_x), H = shot ? std::max(240, shot_h) : std::max(240, app.render_started.res_y);
-		bool fullscreen = !shot && app.registry_bool("Preferences\\Renderer\\Full Screen");
+		const int W=seat ? couch::width : std::max(320,shot ? shot_w : app.render_started.res_x);
+		const int H=seat ? couch::height : std::max(240,shot ? shot_h : app.render_started.res_y);
+		bool fullscreen = !seat && !shot && app.registry_bool("Preferences\\Renderer\\Full Screen");
 		SDL_GLContext ctx = nullptr;
 		SDL_Window *win = glu::create_gl_window("One Must Fall: Battlegrounds", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, W, H,
 		                                        SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE |
-		                                            (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) | (shot ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN),
+		                                            (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) | ((shot || seat) ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN),
 		                                        &ctx);
 		if (!glu::load_gl()) throw std::runtime_error("OpenGL 4.1 is required; update your graphics driver");
 		// Which GPU drew the game: on a laptop with two, the integrated one is far slower.
@@ -978,10 +992,10 @@ int main(int argc, char **argv) {
 		app.key_name = [](int sc) { return std::string(SDL_GetScancodeName(SDL_Scancode(sc))); };
 		SDL_StartTextInput();
 		game_icon::WindowIcon window_icon;
-		if (!shot) window_icon.set(win, world.data().dir());
-		auto cursor = shot ? app::GameCursor{} : app::activate_game_cursor(world.data().dir());
-		SDL_GL_SetSwapInterval(1);
-		if (shot) glu::offscreen(W, H);
+		if (!shot && !seat) window_icon.set(win, world.data().dir());
+		auto cursor = seat || shot ? app::GameCursor{} : app::activate_game_cursor(world.data().dir());
+		SDL_GL_SetSwapInterval(seat ? 0 : 1);
+		const GLuint output=(shot || seat) ? glu::offscreen(W,H) : 0;
 		view.init_gl();
 		view.follow_scene = true;
 		render::ActorMeshRenderer actors_r;
@@ -990,7 +1004,7 @@ int main(int argc, char **argv) {
 		render::OverlayRenderer overlay;
 		overlay.load(world.data());
 		audio::Mixer mixer;
-		if (!shot && !mixer.open()) fprintf(stderr, "no audio device: %s\n", SDL_GetError());
+		if (!shot && (!seat || seat.seat()==0) && !mixer.open()) fprintf(stderr, "no audio device: %s\n", SDL_GetError());
 		// Render ticks pass real time even while the scene is autopaused (the renderer's clock).
 		world.render_ticks_per_frame = false;
 		auto gui_only = [](const game::GameObject *o) { return game::in_gui(*o) && game::gui_view(*o) == 0; };
@@ -1014,7 +1028,13 @@ int main(int argc, char **argv) {
 		pad::Capture capture_two(shot!=nullptr,"OPENBG_PAD2_CAPTURE");
 		play::Capture desktop_capture(shot!=nullptr);
 		bool scripted_input=capture_pad.enabled() || capture_two.enabled() || desktop_capture.enabled();
-		pad::Gamepad controller(!shot || scripted_input,shot ? &pad::Capture::only_virtual : nullptr);
+		pad::Gamepad physical(!seat && (!shot || scripted_input),shot ? &pad::Capture::only_virtual : nullptr);
+		pad::Gamepad &controller=seat ? seat.player() : physical;
+		unsigned prior_cmd=0;
+		std::string prior_view;
+		if (seat) {
+			if (const char *mapping=getenv("OPENBG_PAD_BINDINGS")) controller.configure(mapping);
+		}
 		play::Controls desk(!shot || scripted_input);
 		auto fighting=[&] {
 			return !app.current && !app.next && app.notifications.empty() && world.session && !world.relative_mouse;
@@ -1034,12 +1054,12 @@ int main(int argc, char **argv) {
 			capture_pad.step(fr);
 			capture_two.step(fr);
 			desktop_capture.step(fr);
-			while (SDL_PollEvent(&e)) {
+			while (seat ? seat.poll(e) : SDL_PollEvent(&e)) {
 				if (view.glance.key(e)) continue;
 				// A page can open a settings dialog after the previous pad tick,
 				// or via a click in this pump. Reserve the current owner before
 				// accepting another controller's Start. Detach clears the lock.
-				{
+				if (!seat) {
 					if (controller.connected() && app.current && app.current->gui &&
 					    app.current->gui->directional_dialog()) controller.lock_editor(true);
 					controller.event(e);
@@ -1095,7 +1115,7 @@ int main(int argc, char **argv) {
 					if (!position_click && world.relative_mouse) world.mouse_motion[0] += float(e.motion.xrel), world.mouse_motion[1] += float(e.motion.yrel);
 				}
 				if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP || e.type == SDL_MOUSEBUTTONDOWN) {
-					SDL_Keymod mods = SDL_GetModState();
+					SDL_Keymod mods = seat ? seat.mods() : SDL_GetModState();
 					app.shift_held = (mods & KMOD_SHIFT) != 0;
 					app.ctrl_held = (mods & KMOD_CTRL) != 0;
 				}
@@ -1189,7 +1209,7 @@ int main(int argc, char **argv) {
 				static bool game::Input::*const fields[] = {&game::Input::up, &game::Input::down, &game::Input::left, &game::Input::right,
 				                                             &game::Input::left_punch, &game::Input::right_punch, &game::Input::left_kick,
 				                                             &game::Input::right_kick, &game::Input::jump, &game::Input::evade, &game::Input::duck};
-				const Uint8 *k = SDL_GetKeyboardState(nullptr);
+				const Uint8 *k = seat ? seat.keys() : SDL_GetKeyboardState(nullptr);
 				for (size_t i = 0; i < std::size(fields) && i < game::ui::AppManager::actions().size(); ++i) {
 					int sc = app.binding(i);
 					if (sc > 0 && sc < SDL_NUM_SCANCODES && k[sc]) world.input.*fields[i] = true;
@@ -1200,7 +1220,7 @@ int main(int argc, char **argv) {
 				if (desk.modern() || desk.controls_locked()) desk.apply(world.input);
 				const game::Input desktop=world.input;
 				pad_menu.tick(controller,app,frame_ms);
-				if (!shot && pad_menu.controller_pointer() != mouse_hidden_for_pad) {
+				if (!shot && !seat && pad_menu.controller_pointer() != mouse_hidden_for_pad) {
 					mouse_hidden_for_pad = pad_menu.controller_pointer();
 					SDL_ShowCursor(mouse_hidden_for_pad ? SDL_DISABLE : SDL_ENABLE);
 				}
@@ -1275,13 +1295,13 @@ int main(int argc, char **argv) {
 			}
 
 			int dw = W, dh = H;
-			if (!shot) SDL_GL_GetDrawableSize(win, &dw, &dh);
+			if (!shot && !seat) SDL_GL_GetDrawableSize(win, &dw, &dh);
 			vpt = gui_viewport(dw, dh);
 			{
 				// Controls are sized in the original's screen pixels: window points, not a HiDPI
 				// display's drawable pixels.
 				int ww = dw, wh = dh;
-				if (!shot) SDL_GetWindowSize(win, &ww, &wh);
+				if (!shot && !seat) SDL_GetWindowSize(win, &ww, &wh);
 				float points = dw > 0 ? float(ww) / float(dw) : 1.0f;
 				app.view_w = int(float(vpt.w) * points), app.view_h = int(float(vpt.h) * points);
 			}
@@ -1329,7 +1349,7 @@ int main(int argc, char **argv) {
 					glu::write_png(out.c_str(), 256, 256, px);
 					fprintf(stderr, "capture %s from %s\n", out.c_str(), camera->name.c_str());
 				}
-				glBindFramebuffer(GL_FRAMEBUFFER, 0);
+				glBindFramebuffer(GL_FRAMEBUFFER, output);
 				glViewport(0, 0, dw, dh);
 			}
 			world.capture_requests.clear();
@@ -1497,7 +1517,7 @@ int main(int argc, char **argv) {
 				game_view.glance.draw(overlay,dw,dh);
 			}
 			if (!pad_menu.editing() || controller.waiting() || desk.diagnostic())
-				desk.draw(overlay,controller,world.input,dw,dh,!!app.current);
+				desk.draw(overlay,controller,world.input,dw,dh,!!app.current,seat.keyboard_available(),bool(seat));
 			// The VCR's Snapshot (TakeScreenShot): the drawn frame, saved to the Pictures folder.
 			if (app.snapshot_requested) {
 				app.snapshot_requested = false;
@@ -1546,7 +1566,33 @@ int main(int argc, char **argv) {
 				}
 				continue;
 			}
-			SDL_GL_SwapWindow(win);
+			if (seat) {
+				const auto &in=world.input;
+				const unsigned cmd=in.up + 2*in.down + 4*in.left + 8*in.right + 16*in.left_punch + 32*in.right_punch +
+				                   64*in.left_kick + 128*in.right_kick + 256*in.evade + 512*in.jump + 1024*in.duck;
+				const auto local=std::find_if(game_view.fighters.begin(),game_view.fighters.end(),[](auto *fighter) {
+					return fighter && fighter->actor && fighter->actor->user_controlled && fighter->actor->spawned;
+				});
+				const bool owned=local!=game_view.fighters.end();
+				couch::Stage stage=couch::Connecting;
+				if (netgame.state()==game::NetGame::State::Joined) {
+					stage=game_shown && fighting() && owned
+					      ? couch::Playing : app.current ? couch::Picking : couch::Joined;
+					// A later join may be sequenced while the previous round
+					// is still live. It has a slot but no controlled fighter.
+					if (stage==couch::Joined && game_shown && !owned && world.session->net_status==1000)
+						stage=couch::AwaitingFighter;
+				} else if (netgame.state()==game::NetGame::State::Closed || joined_once) stage=couch::Left;
+				if (seat.diagnostic()) {
+					std::string who=owned ? (*local)->actor->name : "-";
+					if (cmd!=prior_cmd || who!=prior_view || fr%100==0) {
+						fprintf(stderr,"[seat %d] frame %d view %s pad %d stage %u input %u\n",
+						        seat.seat()+1,fr,who.c_str(),controller.number(),unsigned(stage),cmd);
+						prior_cmd=cmd; prior_view=who;
+					}
+				}
+				seat.present(fr,stage,cmd,controller.number());
+			} else SDL_GL_SwapWindow(win);
 		}
 		if (mouse_hidden_for_pad) SDL_ShowCursor(SDL_ENABLE);
 		SDL_GL_DeleteContext(ctx);

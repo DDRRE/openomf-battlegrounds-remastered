@@ -1,7 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(openbg LANGUAGES C CXX)
 option(OPENBG_PLAYERS_ONLY "Skip editor and editor dependencies" OFF)
-
 option(OPENBG_HOST_ONLY "Build the display-free match host without SDL or any graphics SDK" OFF)
 if(OPENBG_HOST_ONLY)
 	set(OPENBG_PLAYERS_ONLY ON)
@@ -279,6 +278,14 @@ add_test(NAME editor-har-import COMMAND editor-har-import-tests "${OPENBG_DATA_D
 endif()
 # Same command-line session, game scripts, mixer bookkeeping and network
 # transport as the GUI. No dependency on a display server or audio device.
+add_executable(local-match-tests tests/local_match_tests.cpp app/game_view.cpp)
+target_include_directories(local-match-tests PRIVATE app)
+target_compile_definitions(local-match-tests PRIVATE OPENBG_HOST_ONLY=1)
+target_link_libraries(local-match-tests PRIVATE game)
+add_test(NAME room-selection COMMAND local-match-tests)
+if(EXISTS "${OPENBG_DATA_DIR}/Fighter.DEObjects")
+	add_test(NAME late-fighter-join COMMAND local-match-tests "${OPENBG_DATA_DIR}")
+endif()
 add_executable(openbg-host app/host_options.cpp app/host_control.cpp app/frontend.cpp app/game_view.cpp app/audio.cpp app/music_player.cpp)
 target_compile_definitions(openbg-host PRIVATE OPENBG_HOST_ONLY=1)
 target_link_libraries(openbg-host PRIVATE game dmusic ZLIB::ZLIB)
@@ -301,6 +308,9 @@ find_package(OpenGL REQUIRED)
 set(OPENBG_SDL_LIBS SDL2::SDL2)
 if(WIN32 AND TARGET SDL2::SDL2main)
 	set(OPENBG_SDL_LIBS SDL2::SDL2main SDL2::SDL2)
+	if(OPENBG_PLAYERS_ONLY AND TARGET SDL2::SDL2-static)
+		set(OPENBG_SDL_LIBS SDL2::SDL2main SDL2::SDL2-static)
+	endif()
 endif()
 add_executable(openbg-viewer app/viewer.cpp app/fighter_model.cpp)
 target_link_libraries(openbg-viewer PRIVATE de ${OPENBG_SDL_LIBS} OpenGL::GL ZLIB::ZLIB)
@@ -328,12 +338,18 @@ endif()
 add_executable(openbg-net app/net_harness.cpp app/game_view.cpp app/scene_lights.cpp
 	app/shadows.cpp app/render.cpp app/overlay.cpp app/particles_gl.cpp app/audio.cpp app/music_player.cpp app/glow.cpp)
 target_link_libraries(openbg-net PRIVATE game dmusic ${OPENBG_SDL_LIBS} OpenGL::GL ZLIB::ZLIB)
-add_executable(openbg app/frontend.cpp app/gamepad.cpp app/pad_menu.cpp app/game_view.cpp app/scene_lights.cpp
+add_executable(seat-queue-tests tests/seat_queue.cpp app/couch_ipc.cpp app/gamepad.cpp)
+target_include_directories(seat-queue-tests PRIVATE app)
+target_link_libraries(seat-queue-tests PRIVATE game ${OPENBG_SDL_LIBS} OpenGL::GL ZLIB::ZLIB)
+add_test(NAME seat-queue-tests COMMAND seat-queue-tests)
+add_executable(openbg-couch app/couch.cpp app/couch_process.cpp app/couch_ipc.cpp app/gamepad.cpp app/overlay.cpp)
+target_link_libraries(openbg-couch PRIVATE game ${OPENBG_SDL_LIBS} OpenGL::GL ZLIB::ZLIB)
+add_executable(openbg app/frontend.cpp app/couch_ipc.cpp app/gamepad.cpp app/pad_menu.cpp app/game_view.cpp app/scene_lights.cpp
 	app/shadows.cpp app/render.cpp app/overlay.cpp app/particles_gl.cpp app/audio.cpp app/music_player.cpp app/glow.cpp)
+target_link_libraries(openbg PRIVATE game dmusic ${OPENBG_SDL_LIBS} OpenGL::GL ZLIB::ZLIB)
 foreach(player openbg openbg-fight)
 	target_sources(${player} PRIVATE app/play_controls.cpp)
 endforeach()
-target_link_libraries(openbg PRIVATE game dmusic ${OPENBG_SDL_LIBS} OpenGL::GL ZLIB::ZLIB)
 if(NOT OPENBG_PLAYERS_ONLY)
 # The content editor (openbg-editor): Dear ImGui's docking branch (MIT, v1.93.1) on SDL2 + OpenGL 4.1, with
 # Inter, JetBrains Mono (SIL OFL 1.1) and Lucide icons (ISC) from third_party/fonts built in.
@@ -384,7 +400,7 @@ endif()
 
 if(WIN32)
 	# Every program gets the manifest: UTF-8 arguments and paths, DPI awareness, Windows 10/11.
-	foreach(program deobj-dump de-tests net-tests mods-tests vmc2-tests deobjects-data-tests editor-tests editor-arena-tests editor-assets-tests editor-gltf-tests editor-har-import-tests openbg-viewer openbg-arena pcc openbg-brain openbg-fight openbg-net openbg openbg-editor)
+	foreach(program deobj-dump de-tests net-tests mods-tests vmc2-tests deobjects-data-tests editor-tests editor-arena-tests editor-assets-tests editor-gltf-tests editor-har-import-tests openbg-viewer openbg-arena pcc openbg-brain openbg-fight openbg-net openbg openbg-couch openbg-editor)
 		if(TARGET ${program})
 			target_sources(${program} PRIVATE ${OPENBG_WINDOWS_RESOURCES})
 		endif()
