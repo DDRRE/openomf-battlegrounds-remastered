@@ -50,6 +50,7 @@ struct CursorImage {
 };
 
 // The original Core cursor resource, read as data without loading the DLL.
+CursorImage decode_game_cursor(const std::vector<uint8_t> &module);
 CursorImage read_game_cursor(const std::filesystem::path &data_dir);
 
 class World {

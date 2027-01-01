@@ -430,6 +430,102 @@ static void test_stream_connections() {
 	CHECK(d.connects_stream(6, .75f, .25f, inv_life));
 }
 
+static void test_pe_cursor_resources() {
+	constexpr uint32_t resource_rva = 0x1000;
+	constexpr size_t resource_offset = 0x200, cursor = resource_offset + 0x120;
+	std::vector<uint8_t> pe(0x400);
+	auto word = [](auto &bytes, size_t at, uint32_t v, size_t width = 4) {
+		for (size_t i = 0; i < width; ++i) bytes.at(at + i) = uint8_t(v >> (8 * i));
+	};
+	auto put = [&](size_t at, uint32_t v, size_t width = 4) { word(pe, at, v, width); };
+	auto res = [&](size_t at, uint32_t v, size_t width = 4) { put(resource_offset + at, v, width); };
+
+	// One PE32 section with three resource types and one name/language each.
+	put(0, 0x5a4d, 2);
+	put(0x3c, 0x80);
+	put(0x80, 0x4550);
+	put(0x86, 1, 2);
+	put(0x94, 0xe0, 2);
+	put(0x98, 0x10b, 2);
+	put(0x108, resource_rva);
+	put(0x10c, 0x200);
+	put(0x184, resource_rva);
+	put(0x188, 0x200);
+	put(0x18c, resource_offset);
+
+	res(12, 1, 2);
+	res(14, 2, 2);
+	constexpr uint32_t dir = 0x80000000;
+	res(16, dir | 0xf8);
+	res(20, dir | 0x28);
+	res(24, 1);
+	res(28, dir | 0x68);
+	res(32, 12);
+	res(36, dir | 0xa8);
+	auto leaf = [&](size_t name, size_t lang, size_t entry, unsigned id, size_t data, size_t size) {
+		res(name + 14, 1, 2);
+		res(name + 16, id);
+		res(name + 20, dir | uint32_t(lang));
+		res(lang + 14, 1, 2);
+		res(lang + 16, 1033);
+		res(lang + 20, uint32_t(entry));
+		res(entry, resource_rva + uint32_t(data));
+		res(entry + 4, uint32_t(size));
+	};
+	leaf(0x28, 0x40, 0x58, 10, 0x170, 3);
+	leaf(0x68, 0x80, 0x98, 71, 0x120, 60);
+	leaf(0xa8, 0xc0, 0xd8, 111, 0x180, 20);
+	const std::string name = "DEOBJECTS";
+	res(0xf8, unsigned(name.size()), 2);
+	for (size_t i = 0; i < name.size(); ++i) res(0xfa + 2 * i, uint8_t(name[i]), 2);
+	res(0x170, 0x030201);
+	res(0x182, 2, 2);
+	res(0x184, 1, 2);
+	res(0x192, 71, 2);
+
+	// A 2 x 1 indexed cursor with hotspot (1, 0). Red opaque then blue masked.
+	put(cursor, 1, 2);
+	put(cursor + 4, 40);
+	put(cursor + 8, 2);
+	put(cursor + 12, 2);
+	put(cursor + 16, 1, 2);
+	put(cursor + 18, 8, 2);
+	put(cursor + 36, 2);
+	put(cursor + 44, 0x00ff0000);
+	put(cursor + 48, 0x000000ff);
+	put(cursor + 52, 0x0100);
+	put(cursor + 56, 0x40);
+
+	const auto image = de::decode_game_cursor(pe);
+	CHECK(image.width == 2 && image.height == 1 && image.hot_x == 1 && image.hot_y == 0);
+	const std::vector<uint8_t> expected{255, 0, 0, 255, 0, 0, 255, 0};
+	CHECK(image.rgba == expected);
+	const auto resources = de::pe_deobjects_resources(pe);
+	CHECK(resources.size() == 1);
+	const std::vector<uint8_t> resource{1, 2, 3};
+	if (resources.size() == 1) CHECK(resources.front() == resource);
+
+	for (size_t size : {size_t(63), size_t(0x90), size_t(0x130), size_t(0x190)}) {
+		auto truncated = pe;
+		truncated.resize(size);
+		CHECK(de::decode_game_cursor(truncated).rgba.empty());
+		CHECK(de::pe_deobjects_resources(truncated).empty());
+	}
+	for (size_t at : {size_t(0x18c), resource_offset + 0x98, resource_offset + 0xd8}) {
+		auto bad = pe;
+		word(bad, at, 0xfffffff0);
+		CHECK(de::decode_game_cursor(bad).rgba.empty());
+	}
+	auto bad = pe;
+	word(bad, cursor + 52, 0x0200);
+	CHECK(de::decode_game_cursor(bad).rgba.empty());
+	for (uint32_t height : {3u, 514u}) {
+		bad = pe;
+		word(bad, cursor + 12, height);
+		CHECK(de::decode_game_cursor(bad).rgba.empty());
+	}
+}
+
 int main(int argc, char **argv) {
 	de::init_platform();
 	const auto data = std::filesystem::path("game") / "Data";
@@ -442,6 +538,7 @@ int main(int argc, char **argv) {
 	test_squeezed();
 	test_md5();
 	test_profile_directory();
+	test_pe_cursor_resources();
 	test_stream_connections();
 	if (argc > 1) {
 		try {
