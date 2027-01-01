@@ -715,7 +715,7 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 				}
 				st.attachments.push_back(as);
 			}
-			if (auto paint = paint_colours(world, a)) fi->renderer.set_paint(*paint);
+			if (auto paint = paint_colours(world, a)) fi->renderer.set_paint(*paint, &actors_r);
 			{ PERF_ZONE("draw.fighters"); fi->renderer.draw(vp, eye, body, st); }
 		}
 		render::set_transparent_sink(nullptr);
