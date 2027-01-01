@@ -16,7 +16,7 @@ engine, so the game can be played on modern machines.
 > server anyone can run (see [Playing online](#playing-online)). Expect bugs and rough edges.
 > [PLACEHOLDERS.md](PLACEHOLDERS.md) lists everything that is still missing or approximated.
 
-The port follows the game's final official patch, **2.123**.
+The launcher installs **2.123**. The [stock archive checks](PATCHES.md) also cover **2.151** and **2.172**.
 
 ## Launcher (macOS and Windows)
 
