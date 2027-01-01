@@ -1163,7 +1163,8 @@ void register_core_natives(World &w) {
 	});
 
 	// IsCurrentStateNameCaller (2.172 Creature 0x10214580): IsPrefix on the saved
-	// state (+0xf0), short signature (+0x98). The query bytes are sign extended.
+	// state (+0xf0), short signature (+0x98). Core IsPrefix (0x200290f0)
+	// compares unsigned stored bytes against sign-extended query bytes.
 	reg("CCreature::bool IsCurrentStateName(string)", [](const NativeContext &c) {
 		auto *o = c.self();
 		auto *m = o && o->brain && o->brain->exec ? o->brain->exec->state() : nullptr;
