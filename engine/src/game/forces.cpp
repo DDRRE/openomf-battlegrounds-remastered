@@ -1411,6 +1411,36 @@ void register_force_natives(World &w) {
 		}
 		c.ret_bool(ok);
 	});
+	// IsNavigableSinglePositionCaller (2.151/2.172): look for a landing surface under the point.
+	reg("COMF2Fighter::bool IsNavigable(class CVector)", [](const NativeContext &c) {
+		const Vec point = read_vec(c.mem(), c.arg<uint32_t>(0));
+		const Vec above = add(point, {0, 10, 0}), below = sub(point, {0, 10, 0});
+		auto *fighter = c.self();
+		const uint32_t groups = fighter ? c.world.forces->surfaces(*fighter).groups : 0;
+		auto hits = segment_hits(c.world, above, below, groups ? groups : 0x200000);
+		if (hits.empty()) {
+			c.ret_bool(false);
+			return;
+		}
+		// SortByTouchDistance retains face order when adjacent distances differ by at most 0.005.
+		bool swapped;
+		do {
+			swapped = false;
+			for (size_t i = 1; i < hits.size(); ++i) {
+				if (len(sub(hits[i].point, above)) + 0.005 < len(sub(hits[i - 1].point, above))) {
+					std::swap(hits[i], hits[i - 1]);
+					swapped = true;
+				}
+			}
+		} while (swapped);
+		const Contact &hit = hits.front();
+		if (!(hit.face_normal[1] >= 0.75f)) {
+			c.ret_bool(false);
+			return;
+		}
+		GameObject *material = c.world.forces->material_of(hit);
+		c.ret_bool(!material || c.world.forces->material(*material).value > 0.f);
+	});
 	// --- Fighter surfaces (DE_COMF2Fighter) ---
 	reg("COMF2Fighter::SkipFighterCollision()", [](const NativeContext &c) {
 		if (GameObject *f = c.self()) c.world.forces->surfaces(*f).skip_push = true;

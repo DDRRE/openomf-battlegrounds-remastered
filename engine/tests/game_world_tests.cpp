@@ -6,6 +6,8 @@
 #include <cstring>
 #include <filesystem>
 
+#include "de/objects_model.h"
+#include "game/forces.h"
 #include "game/particles.h"
 #include "game/particles.h"
 #include "game/replay.h"
@@ -362,6 +364,107 @@ void test_destroy_particle_instance(game::World &w) {
 	w.destroy(generator);
 }
 
+void test_landing_probe(game::World &w) {
+	// One upward-facing triangle in a synthetic mesh, shared by two surfaces.
+	de::ContentsWriter contents, geometry;
+	auto chunk = contents.begin_chunk(1);
+	contents.string("Landing");
+	contents.end_chunk(chunk);
+	chunk = contents.begin_chunk(6);
+	contents.end_chunk(chunk);
+	chunk = geometry.begin_chunk(1);
+	geometry.u16(3);
+	for (float xyz : {-20.f, 0.f, -20.f, 0.f, 0.f, 20.f, 20.f, 0.f, -20.f}) geometry.f32(xyz);
+	geometry.u16(1);
+	for (uint16_t i = 0; i < 3; ++i) {
+		geometry.u16(i);
+		geometry.u16(0xffff);
+	}
+	geometry.u32(0);
+	geometry.end_chunk(chunk);
+	deo::File fixture;
+	const char signature[] = "Diversions Entertainment Objects File2";
+	fixture.signature.assign(signature, signature + sizeof(signature));
+	auto &mesh = fixture.objects.emplace_back();
+	mesh.contents = contents.take();
+	mesh.ex.push_back({{'O', 'b', 'j', 'E', 'x', 't', 'C', 'o', 'n', 0}, 0, geometry.take()});
+	const struct {
+		float value;
+		bool allowed;
+		const char *description;
+	} materials[] = {
+	    {0.f, false, "landing probe: the nearest surface's zero-value material blocks landing"},
+	    {-1.f, false, "landing probe: a negative material fails"},
+	    {0.01f, true, "landing probe: a positive material passes"},
+	};
+	for (auto &test : materials) {
+		de::ContentsWriter material;
+		chunk = material.begin_chunk(1);
+		material.end_chunk(chunk);
+		chunk = material.begin_chunk(3);
+		material.string("");
+		material.i32(0);
+		material.f32(test.value);
+		material.end_chunk(chunk);
+		fixture.objects.emplace_back().contents = material.take();
+	}
+	de::ObjectsFile data(fixture.write());
+
+	vm::ScriptClass cls;
+	cls.code.classes.push_back({"COMF2Fighter", 0});
+	cls.code.intrinsics.push_back({0, "bool IsNavigable(class CVector)"});
+	cls.code.intrinsics.push_back({0, "bool IsNavigable(class CVector,class CVector)"});
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cm = &compiled;
+	method.cls = &cls;
+	vm::Instance inst;
+	vm::Executor exec(w.memory(), w, inst, 4096);
+	exec.start(method);
+	auto &mem = w.memory();
+	const uint32_t point = mem.alloc(12), end = mem.alloc(12), args = mem.alloc(12);
+	auto probe = [&](float y, uint32_t overload = 0) {
+		game::write_vec(mem, point, {0, y, 0});
+		game::write_vec(mem, end, {0, y - 20, 0});
+		mem.set<uint32_t>(args, 0);
+		mem.set<uint32_t>(args + 4, point);
+		mem.set<uint32_t>(args + 8, end);
+		w.intrinsic(exec, overload, args);
+		return mem.get<uint32_t>(args) != 0;
+	};
+	auto floor = [&](const char *name, float y) {
+		auto *surface = w.create_child(nullptr, name, "Actor\\Affector\\Mesh");
+		surface->shape = game::GameObject::Shape::Mesh;
+		surface->groups = 0x200000;
+		surface->mesh = {&data, 0};
+		surface->local.t[1] = y;
+		w.enter_scene(surface);
+		return surface;
+	};
+	check(!probe(0), "landing probe: no surface fails");
+	check(probe(0, 1), "landing probe: the two-vector overload still accepts a miss");
+	auto *floor_surface = floor("Floor", 0);
+	check(probe(10) && !probe(10.25f), "landing probe: vertical reach includes the lower endpoint");
+	auto slope = [&](float normal_y) {
+		const float z = std::sqrt(1.f - normal_y * normal_y);
+		floor_surface->local.r = {1, 0, 0, 0, normal_y, z, 0, -z, normal_y};
+	};
+	slope(0.75f);
+	check(probe(0), "landing probe: the slope boundary passes");
+	slope(0.74f);
+	check(!probe(0), "landing probe: a steeper surface fails");
+	slope(1.f);
+	for (uint32_t i = 0; i < std::size(materials); ++i) {
+		auto *near_surface = floor("Near floor", 2);
+		auto *material = w.create_child(near_surface, "Landing material", "UniqueActorProperty\\Material");
+		material->file = &data;
+		material->index = i + 1;
+		check(probe(0) == materials[i].allowed, materials[i].description);
+		w.destroy(near_surface);
+	}
+	w.destroy(floor_surface);
+}
+
 }  // namespace
 
 int main() {
@@ -383,6 +486,10 @@ int main() {
 	{
 		game::World w(dir);
 		test_destroy_particle_instance(w);
+	}
+	{
+		game::World w(dir);
+		test_landing_probe(w);
 	}
 	printf("%s (%d failures)\n", failures ? "FAIL" : "OK", failures);
 	return failures != 0;
