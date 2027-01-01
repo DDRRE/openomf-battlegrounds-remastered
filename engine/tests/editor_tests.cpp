@@ -11,6 +11,7 @@
 #include <iterator>
 
 #include "addon.h"
+#include "stock_inventory.h"
 #include "content.h"
 #include "de/image.h"
 #include "de/scene.h"
@@ -78,7 +79,7 @@ int main(int argc, char **argv) {
 	fs::create_directories(tmp);
 	const fs::path addon = tmp / "TestMod.DEObjects";
 
-	// The base content index: every object in one type, the counts the 2.123 data has.
+	// Every indexed object belongs to one type. Only the shipped content has fixed counts.
 	{
 		size_t sum = 0;
 		for (int c = 0; c < ed::kCategoryCount; ++c) {
@@ -87,13 +88,22 @@ int main(int argc, char **argv) {
 			sum += n;
 		}
 		CHECK(sum == base.object_count());
-		CHECK(base.object_count() == 28337);
-		CHECK(base.files().size() == 65);
-		CHECK(base.category(ed::Category::Pilots).size() == 58);
-		CHECK(base.category(ed::Category::Images).size() == 2251);
-		CHECK(base.category(ed::Category::Sounds).size() == 255);
-		CHECK(base.category(ed::Category::Scripts).size() == 288 + 255 + 286);
-		CHECK(base.category(ed::Category::Arenas).size() == 26 + 25);
+		const auto expected = stock::inventory(data);
+		// The editor also indexes profiles written after installation.
+		const auto *profile = base.file("PhoenixRegistry");
+		auto count = [&](ed::Category category) -> size_t {
+			const auto &objects = base.category(category);
+			return std::count_if(objects.begin(), objects.end(), [&](const ed::BaseObject *o) {
+				return &base.files()[o->file] != profile;
+			});
+		};
+		CHECK(base.object_count() == expected.objects + (profile ? profile->objects.size() : 0));
+		CHECK(base.files().size() == (profile ? 66 : 65));
+		CHECK(count(ed::Category::Pilots) == 58);
+		CHECK(count(ed::Category::Images) == expected.images);
+		CHECK(count(ed::Category::Sounds) == expected.sounds);
+		CHECK(count(ed::Category::Scripts) == expected.scripts);
+		CHECK(count(ed::Category::Arenas) == expected.arenas);
 		for (int c = 0; c < ed::kCategoryCount; ++c) CHECK(!base.category(ed::Category(c)).empty());
 		const ed::BaseObject *lucas = base_named(base, "Description\\Pilot", "Lucas");
 		CHECK(lucas != nullptr);

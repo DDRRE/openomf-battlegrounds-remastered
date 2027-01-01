@@ -1,8 +1,22 @@
 # Official patches (2.090 → 2.123)
 
-The disc release is **2.090**. The game was patched eight times after it; this file says what
-each patch changed and what the port has to do to follow it. The port now follows **2.123**
-(PLACEHOLDERS, "Patch level"; FINDINGS 214-224 for the engine side).
+The disc release is **2.090**. This document covers the eight updates in the reconstructed chain
+through **2.123**, the port's engine reference (PLACEHOLDERS, "Patch level"; FINDINGS 214-224 for
+the engine side).
+
+Two later cumulative installers cover 2.090 → 2.151 and 2.151 → 2.172. The Data archives from
+both builds are supported as inputs to the full `de-tests --all` inventory check. This verifies
+archive decoding and the stock inventory for those builds. Engine parity is tracked separately.
+The pilot editor and Help tests use the same build selection. All three checks keep exact
+counts. The archive and pilot inventories exclude only the user profile file
+`PhoenixRegistry.DEObjects` which a played installation may contain.
+
+To check an existing later installation, run
+`python3 re/scripts/verify_2172.py PATH_TO_GAME` or add `--data-only` for the 65 archives.
+The reference hashes cover the output of the English 2.090 to 2.151 cumulative update
+followed by the 2.151 to 2.172 update. A locally modified launcher can fail the full
+check even when the data matches. Neither command writes to the installation.
+The installer and its pinned 2.123 cumulative patch are unchanged.
 
 Each change is tagged *observed* (seen in the patched data or code), *inferred* (read from it,
 not seen running) or *uncertain*. Script changes name the Behavior object and its state /

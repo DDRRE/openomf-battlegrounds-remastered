@@ -18,6 +18,7 @@
 #include "de/md5.h"
 #include "de/objects_file.h"
 #include "de/scene.h"
+#include "stock_inventory.h"
 #include "vm/disasm.h"
 #include "vm/executor.h"
 #include "vm/script.h"
@@ -203,14 +204,18 @@ static void test_vm_fighter_stats(const std::filesystem::path &dir) {
 
 // Every object in every shipped file: header parses and contents decode (MD5-checked).
 static void test_all_files(const std::filesystem::path &dir) {
+	std::vector<std::filesystem::path> archives;
+	for (const auto &entry : std::filesystem::directory_iterator(dir)) {
+		const auto &path = entry.path();
+		// The installed game creates this profile database after launch.
+		if (path.extension() == ".DEObjects" && path.filename() != "PhoenixRegistry.DEObjects")
+			archives.push_back(path);
+	}
 	size_t files = 0, objects = 0;
 	bool v2123 = false;  // 2.123's Effects carry the get-hit debris (PATCHES.md)
-	for (auto &e : std::filesystem::directory_iterator(dir)) {
-		if (e.path().extension() != ".DEObjects") {
-			continue;
-		}
+	for (const auto &path : archives) {
 		try {
-			de::ObjectsFile f(read_file(e.path()));
+			de::ObjectsFile f(read_file(path));
 			for (auto &o : f.objects()) {
 				f.object_data(o);
 				++objects;
@@ -218,7 +223,7 @@ static void test_all_files(const std::filesystem::path &dir) {
 			}
 			++files;
 		} catch (const std::exception &ex) {
-			fprintf(stderr, "%s: %s\n", e.path().filename().c_str(), ex.what());
+			fprintf(stderr, "%s: %s\n", path.filename().string().c_str(), ex.what());
 			++failures;
 		}
 	}
@@ -226,11 +231,8 @@ static void test_all_files(const std::filesystem::path &dir) {
 
 	// Every compiled method of every Class decodes to its exact end.
 	size_t classes = 0, methods = 0, instructions = 0;
-	for (auto &e : std::filesystem::directory_iterator(dir)) {
-		if (e.path().extension() != ".DEObjects") {
-			continue;
-		}
-		de::ObjectsFile f(read_file(e.path()));
+	for (const auto &path : archives) {
+		de::ObjectsFile f(read_file(path));
 		for (auto &o : f.objects()) {
 			if (o.class_path != "Class") {
 				continue;
@@ -252,7 +254,7 @@ static void test_all_files(const std::filesystem::path &dir) {
 				}
 				++classes;
 			} catch (const std::exception &ex) {
-				fprintf(stderr, "%s/%s: %s\n", e.path().filename().c_str(), o.name.c_str(), ex.what());
+				fprintf(stderr, "%s/%s: %s\n", path.filename().string().c_str(), o.name.c_str(), ex.what());
 				++failures;
 			}
 		}
@@ -261,11 +263,8 @@ static void test_all_files(const std::filesystem::path &dir) {
 
 	// Every Image\Standard decodes at every stored level (EX keys {0, level}).
 	size_t images = 0, levels = 0, procedural = 0, pixels = 0, obsolete = 0, empty = 0;
-	for (auto &e : std::filesystem::directory_iterator(dir)) {
-		if (e.path().extension() != ".DEObjects") {
-			continue;
-		}
-		de::ObjectsFile f(read_file(e.path()));
+	for (const auto &path : archives) {
+		de::ObjectsFile f(read_file(path));
 		for (auto &o : f.objects()) {
 			if (o.class_path != "Image\\Standard") {
 				continue;
@@ -293,7 +292,7 @@ static void test_all_files(const std::filesystem::path &dir) {
 				}
 				any ? ++images : ++procedural;
 			} catch (const std::exception &ex) {
-				fprintf(stderr, "%s/%s: %s\n", e.path().filename().c_str(), o.name.c_str(), ex.what());
+				fprintf(stderr, "%s/%s: %s\n", path.filename().string().c_str(), o.name.c_str(), ex.what());
 				++failures;
 			}
 		}
@@ -304,11 +303,8 @@ static void test_all_files(const std::filesystem::path &dir) {
 
 	// Every Mesh\Standard's geometry decodes exactly.
 	size_t meshes = 0, verts = 0, tris = 0, no_geometry = 0;
-	for (auto &e : std::filesystem::directory_iterator(dir)) {
-		if (e.path().extension() != ".DEObjects") {
-			continue;
-		}
-		de::ObjectsFile f(read_file(e.path()));
+	for (const auto &path : archives) {
+		de::ObjectsFile f(read_file(path));
 		for (auto &o : f.objects()) {
 			if (o.class_path != "Mesh\\Standard") {
 				continue;
@@ -322,17 +318,21 @@ static void test_all_files(const std::filesystem::path &dir) {
 				tris += m.faces.size();
 				++meshes;
 			} catch (const std::exception &ex) {
-				fprintf(stderr, "%s/%s: %s\n", e.path().filename().c_str(), o.name.c_str(), ex.what());
+				fprintf(stderr, "%s/%s: %s\n", path.filename().string().c_str(), o.name.c_str(), ex.what());
 				++failures;
 			}
 		}
 	}
 	printf("meshes: %zu (%zu vertices, %zu triangles, %zu without geometry)\n", meshes, verts, tris, no_geometry);
-	CHECK(meshes == 966);
-	CHECK(obsolete == (v2123 ? 36u : 38u));  // on 20 images in 2.090; their index-0 pixels still decode
-	CHECK(classes == (v2123 ? 255u : 249u));
+	stock::Inventory expected = stock::inventory(dir);
+	// Preserve the existing disc check. Only the archive reader tests 2.090.
+	if (!v2123) expected = {"2090", 28115, 966, 38, 249, 0, 0, 0, 0, 0};
+	printf("inventory: stock build %s\n", expected.build);
+	CHECK(meshes == expected.meshes);
+	CHECK(obsolete == expected.obsolete);
+	CHECK(classes == expected.classes);
 	CHECK(files == 65);
-	CHECK(objects == (v2123 ? 28337u : 28115u));
+	CHECK(objects == expected.objects);
 }
 
 // Every Image\\AVI in the data: DIB, Cinepak and Indeo 4/5 videos decode to one frame per stream
