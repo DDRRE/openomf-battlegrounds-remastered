@@ -379,10 +379,38 @@ static void test_avi(const std::filesystem::path &dir) {
 	CHECK(skipped == 0);
 }
 
+static void test_profile_directory() {
+#if defined(_WIN32)
+	const wchar_t *value = _wgetenv(L"OPENBG_PROFILE_DIR");
+	const std::wstring original = value ? value : L"";
+	auto set_profile = [](const wchar_t *path) {
+		CHECK(_wputenv_s(L"OPENBG_PROFILE_DIR", path ? path : L"") == 0);
+	};
+	constexpr auto override_path = L"test profiles/alternate";
+#else
+	const char *value = std::getenv("OPENBG_PROFILE_DIR");
+	const std::string original = value ? value : "";
+	auto set_profile = [](const char *path) {
+		CHECK((path ? setenv("OPENBG_PROFILE_DIR", path, 1) : unsetenv("OPENBG_PROFILE_DIR")) == 0);
+	};
+	constexpr auto override_path = "test profiles/alternate";
+#endif
+	const bool was_set = value != nullptr;
+	set_profile(nullptr);
+	const auto default_dir = de::user_data_dir();
+	CHECK(!default_dir.empty());
+	set_profile(override_path);
+	CHECK(de::user_data_dir() == std::filesystem::path(override_path));
+	set_profile(nullptr);
+	CHECK(de::user_data_dir() == default_dir);
+	set_profile(was_set ? original.c_str() : nullptr);
+}
+
 int main(int argc, char **argv) {
 	de::init_platform();
 	test_squeezed();
 	test_md5();
+	test_profile_directory();
 	if (argc > 1) {
 		try {
 			test_creature(argv[1]);
