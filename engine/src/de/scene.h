@@ -43,6 +43,16 @@ std::vector<std::filesystem::path> addon_paths();
 // The objects files a PE module (Core.ModuleDLL) carries as "DEOBJECTS" resources.
 std::vector<std::vector<uint8_t>> pe_deobjects_resources(const std::vector<uint8_t> &module);
 
+struct CursorImage {
+	int width = 0, height = 0;
+	int hot_x = 0, hot_y = 0;
+	std::vector<uint8_t> rgba;
+};
+
+// The original Core cursor resource, read as data without loading the DLL.
+CursorImage decode_game_cursor(const std::vector<uint8_t> &module);
+CursorImage read_game_cursor(const std::filesystem::path &data_dir);
+
 class World {
 public:
 	// Every *.DEObjects in `data_dir`, then those OPENBG_ADDONS names in its order (add-on files,

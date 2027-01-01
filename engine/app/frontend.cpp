@@ -54,6 +54,8 @@
 #include "game_view.h"
 #include "gl_util.h"
 #include "gl_window.h"
+#include "game_cursor.h"
+#include "window_icon.h"
 #include "overlay.h"
 #include "particles_gl.h"
 #include "render.h"
@@ -871,6 +873,9 @@ int main(int argc, char **argv) {
 		        (const char *)glGetString(GL_VERSION));
 		app.key_name = [](int sc) { return std::string(SDL_GetScancodeName(SDL_Scancode(sc))); };
 		SDL_StartTextInput();
+		game_icon::WindowIcon window_icon;
+		if (!shot) window_icon.set(win, world.data().dir());
+		auto cursor = shot ? app::GameCursor{} : app::activate_game_cursor(world.data().dir());
 		SDL_GL_SetSwapInterval(1);
 		if (shot) glu::offscreen(W, H);
 		view.init_gl();
@@ -1358,6 +1363,7 @@ int main(int argc, char **argv) {
 			SDL_GL_SwapWindow(win);
 		}
 		SDL_GL_DeleteContext(ctx);
+		cursor.reset();
 		SDL_DestroyWindow(win);
 		SDL_Quit();
 		if (shot) {
