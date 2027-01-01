@@ -277,6 +277,10 @@ void test_joystick_orientation(game::World &w) {
 	auto *player_pad = w.create_child(fighter, "Player input", "CreatureController\\JoystickInputManager");
 	player_pad->input_device = 0;
 	check(matches(*player_pad, 0), "a player's joystick reads the fighter input history");
+	for (int i : {1, 3, 5, 7}) {
+		w.input_history.back().directions = uint16_t(1u << i);
+		check(matches(*player_pad, i), "a player diagonal matches only its exact orientation");
+	}
 	w.input_history.clear();
 	w.destroy(fighter);
 	w.destroy(observer_pad);
