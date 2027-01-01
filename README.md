@@ -70,7 +70,7 @@ Start with **Single Player → Practice**. Under **Options → Video**, check **
 
 ## What goes back to OpenOMF
 
-We’re preparing separate fixes for the Pyros launch, music handoffs, the mouse cursor and loading doors that stop short on wide screens. Controller support and extension interfaces get their own proposals. Upstream can take any of those fixes while we keep experimenting with the visuals and sound mix here on `remaster`.
+Upstream has merged the music handoff, original cursor and icon, widescreen loading doors, and other parity fixes. The Pyros parity PR is still under review. Controller support and extension interfaces have their own proposals. This branch keeps the remaster’s Ultra visuals and FlakAudio mix. Upstream’s launcher still installs 2.123. Our later-version checks use an existing 2.172 installation.
 
 To [report a difference](CONTRIBUTING.md), include your build, speed, pilot, robot and arena. If you can, record both versions and tell us exactly when you **let go** of a direction. That detail can turn a heavy punch into a light one.
 

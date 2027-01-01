@@ -2366,6 +2366,7 @@ std::optional<de::ColorValue> World::bound_colour(const GameObject *from, const 
 			}
 		}
 	}
+	// A map is a sampled image, so only the nested RGBA value can be overridden.
 	if (colour.color) {
 		if (auto inner = bound_colour(from, *colour.color)) {
 			de::ColorValue bound = colour;

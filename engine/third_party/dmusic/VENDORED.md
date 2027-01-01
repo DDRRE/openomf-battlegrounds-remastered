@@ -63,3 +63,6 @@ Local changes:
 - `DmSynth_render` converts the 22050 Hz mix to the output rate with a 4-point Hermite (the fit to a
   recording of the shipped game, re/FINDINGS 154; upstream interpolated linearly);
   `OPENBG_SRC=linear` or `sinc` selects the others.
+- The renderer preserves fractional ticks between callbacks and resets that fraction
+  with the segment clock. Segment duration integrates each interval using the tempo
+  in effect before the next change. The engine's music-clock test uses synthetic events.

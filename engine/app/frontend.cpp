@@ -573,8 +573,8 @@ int main(int argc, char **argv) {
 			sel->on_complete = [&world, ui](game::ui::AppManager &, game::ui::DescriptionSelector &s) {
 				if (!s.chosen) return;
 				// ChosenModelCaller (OMF 0x35056500): the model description's model (its +0xa8 GUID).
-				auto res = s.chosen_model ? game::passive_references(world.data(), s.chosen_model) : std::vector<de::ObjectRef>{};
-				if (!res.empty()) game::complete_ui(world, ui, s.chosen.info().guid, &res[0].info().guid);
+				if (const auto model = game::paint_model(world.data(), s.chosen_model))
+					game::complete_ui(world, ui, s.chosen.info().guid, &model.info().guid);
 				else game::complete_ui(world, ui, s.chosen.info().guid);
 			};
 			if (!u.activate_hooks.empty()) sel->on_begin = [&world, ui](game::ui::AppManager &) { game::ui_manager_began(world, ui); };
@@ -599,13 +599,9 @@ int main(int argc, char **argv) {
 					if (d.info().class_path == "Description\\Pilot") app.last_pilot = d;
 #ifndef OPENBG_HOST_ONLY
 					if (!chosen_paint.empty() && d.info().class_path == "Description\\Creature\\Fighter") {
-						// Follow the same resource choice as the interactive model picker.
-						for (const auto &paint : game::fighter_models(world.data(), d)) {
-							if (paint.info().name != chosen_paint) continue;
-							auto models = game::passive_references(world.data(), paint);
-							if (models.empty() || models[0].info().class_path != "FighterModel") continue;
-							printf("Selected model %s for %s\n", models[0].info().name.c_str(), d.info().name.c_str());
-							game::complete_ui(world, ui, d.info().guid, &models[0].info().guid);
+						if (const auto model = game::find_paint_model(world.data(), d, chosen_paint)) {
+							printf("Selected model %s for %s\n", model.info().name.c_str(), d.info().name.c_str());
+							game::complete_ui(world, ui, d.info().guid, &model.info().guid);
 							return;
 						}
 						fprintf(stderr, "%s has no paint job %s, using its default\n", d.info().name.c_str(), chosen_paint.c_str());
@@ -1611,7 +1607,7 @@ int main(int argc, char **argv) {
 			particles_r.only = nullptr;
 			if (!game_shown) {
 				overlay.draw_world(world, vp);
-				if (loading_gutters) overlay.loading_gutters(dw,dh);
+				if (loading_gutters) overlay.loading_gutters(dw, dh);
 				overlay.draw(world, vpt.wide ? dw : vpt.w, vpt.h);
 			}
 			if (vpt.wide) glViewport(vpt.x, vpt.y, vpt.w, vpt.h);
@@ -1665,6 +1661,20 @@ int main(int argc, char **argv) {
 				actors_r.draw(world.data(), doors, vp, eye);
 				render::g_lighting = game_lighting;
 			}
+			if (vpt.wide) {
+				if (!doors.empty()) {
+					glViewport(0, 0, dw, dh);
+					// Stretch the authored 4:3 blades horizontally to cover both gutters.
+					// The page UI sits behind the blades. Notifications stay above them.
+					float door_projection[16], door_vp[16];
+					glu::perspective(door_projection, vfov, aspect, 0.01f, 100.0f);
+					glu::mul(door_vp, door_projection, view);
+					glClear(GL_DEPTH_BUFFER_BIT);
+					actors_r.draw(world.data(), doors, door_vp, eye);
+					glViewport(vpt.x, vpt.y, vpt.w, vpt.h);
+				}
+				render::g_lighting = game_lighting;
+			}
 			if (game::ui::Gui *g = app.notification_gui()) {
 				std::vector<game::ui::DrawItem> items;
 				g->paint(items);
@@ -1697,18 +1707,6 @@ int main(int argc, char **argv) {
 				              .5f,.17f,.021f,pale,dw,dh);
 			}
 #endif
-			if (vpt.wide) {
-				if (!doors.empty()) {
-					// Fill the full window with the authored 4:3 blades. Composite them
-					// over the side panels and both pages' UI throughout the hand-off.
-					float door_projection[16], door_vp[16];
-					glu::perspective(door_projection, vfov, aspect, 0.01f, 100.0f);
-					glu::mul(door_vp, door_projection, view);
-					glClear(GL_DEPTH_BUFFER_BIT);
-					actors_r.draw(world.data(), doors, door_vp, eye);
-				}
-				render::g_lighting = game_lighting;
-			}
 			// The VCR's Snapshot (TakeScreenShot): the drawn frame, saved to the Pictures folder.
 			if (app.snapshot_requested) {
 				app.snapshot_requested = false;

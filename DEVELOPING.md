@@ -12,6 +12,8 @@ The port follows the final official patch, 2.123. `re/scripts/rtpatch_chain.sh` 
 - `PLACEHOLDERS.md`: every stand-in, fixed answer and missing piece.
 - `tools/`: standalone modding tools. `tools/deobjects-editor` (`deobjects-edit`) unpacks a `.DEObjects` file to editable JSON and packs it back byte for byte; [docs/DEOBJECTS_FORMAT.md](docs/DEOBJECTS_FORMAT.md) documents the format.
 
+Set `OPENBG_DEBUG_PAINT_CACHE=1` to trace whether a painted actor texture reuses prepared pixels.
+
 ## The engine
 
 - `engine/`: the native reimplementation (C++20, CMake). It currently contains:
@@ -19,6 +21,9 @@ The port follows the final official patch, 2.123. `re/scripts/rtpatch_chain.sh` 
 - `src/vm`: the script VM. It reads the compiled VMC2 bytecode (249 classes, 10,582 methods) and runs it natively; shipped fighter-stat methods execute correctly.
 - `src/de/scene.cpp`: actor hierarchy, transforms and materials, with cross-file references resolved through a `World` of all files.
 - `src/de/platform.cpp` and `app/gl_api.h`: the operating-system layer. Reserved, lazily committed memory for the script and object arenas (mmap or VirtualAlloc), the user's settings folder (`~/Library/Application Support/openbg`, `%APPDATA%\openbg`, or `$XDG_DATA_HOME/openbg` on Linux) and Pictures folder, and the OpenGL 4.1 entry points (from the OpenGL framework on macOS, loaded through SDL elsewhere). Everything else is portable C++20 and SDL2; the engine builds on macOS, on Windows 10/11 with MinGW-w64 ([README](README.md#building-on-windows)) and on Linux.
+
+Set `OPENBG_PROFILE_DIR` to use a different profile directory for one process. An unset or empty value uses the normal platform directory above.
+
 - `app/viewer.cpp` (`openbg-viewer`): native SDL2/OpenGL fighter viewer with pilot recolouring and skeletal animation:
   `engine/build/openbg-viewer --data source/patched/v2123/Data --fighter Jaguar --anim LeftMediumPunch`
   (Left/Right cycles through the fighter's moves; `--list` prints them; Space pauses.)
@@ -175,6 +180,10 @@ The port follows the final official patch, 2.123. `re/scripts/rtpatch_chain.sh` 
 `openbg-unlock-all <Data> <registry.txt>` writes a registry with everything the game locks unlocked, for playtesters (`tools/unlock_all.cpp`): id 0 on each description locked by default, the 22 RECON DATA stats (ids 100-121) on each pilot, and every session master's starting matches (0x10063 + n); the host's arena toggle (0xffff) is left alone. An existing file keeps its other values. A playtester puts the result in their settings folder as `registry.txt` (see the Registry entry in PLACEHOLDERS.md for the folder); with a registry present the first-run Basic Training is skipped. Build it from the patched data (the default `OPENBG_DATA_DIR`) so 2.123's content is included; add-ons in `OPENBG_ADDONS` are unlocked too.
 
 `deobj-dump scripts <file.DEObjects> <dir>` extracts a data file's script source (into your local copy only; it is the game's).
+
+Use `openbg Data --launch Practice --choose Milano,Pyros --model Paint4` to
+select a named paint in the menu player. An unknown name keeps the default.
+The standalone fight player also accepts `--model` for its first fighter.
 
 ## The content editor
 

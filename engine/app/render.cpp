@@ -1,5 +1,6 @@
 #include "render.h"
 #include "relit.h"
+#include "de/paint_texture_key.h"
 
 #include <algorithm>
 #include <cmath>
@@ -354,6 +355,9 @@ void detail_texture(GLuint t, const de::Image &img, bool arena) {
 	g_detail_textures.push_back({t, img.width, img.height, arena});
 	const int detail = g_texture_detail ? *g_texture_detail : 0;
 	set_detail_level(g_detail_textures.back(), arena && relit::full_arena_detail() ? 0 : detail);
+	// Only this texture is current. Keep a pending full update even if
+	// the requested level changes back before the next mesh draw.
+	if (detail != g_applied_detail) g_applied_detail = -1;
 }
 
 void forget_detail_texture(GLuint t) {
@@ -1980,19 +1984,12 @@ namespace {
 de::Image paint_image(const de::Image &src, const FighterRenderer::Paint &paint, bool reflection, const std::vector<de::Image> &scaled = {}, const std::vector<de::Image> &statics = {});
 
 void paint_ref_key(std::string &key, const de::ObjectRef &ref) {
-	key += std::to_string(ref.file ? ref.file->serial() : 0) + ":" + std::to_string(ref.index) + ";";
-}
-
-void append_paint_key(std::string &key, const FighterRenderer::Paint &paint) {
-	for (const auto &row : paint) key.append(reinterpret_cast<const char *>(row.data()), row.size() * sizeof(float));
+	de::append_paint_ref(key, ref.file ? ref.file->serial() : 0, ref.index);
 }
 
 std::string paint_texture_key(const de::ObjectRef &image, const FighterRenderer::Paint &paint,
                               const std::string &scaled, const std::string &statics) {
-	std::string key;
-	paint_ref_key(key, image);
-	append_paint_key(key, paint);
-	return key + scaled + "|" + statics;
+	return de::paint_texture_key(image.file ? image.file->serial() : 0, image.index, paint, scaled, statics);
 }
 }
 
@@ -2009,6 +2006,8 @@ void ActorMeshRenderer::remember_paint(std::string key, const de::Image &image, 
 	format.width = image.width;
 	format.height = image.height;
 	format.adjust_level = image.adjust_level;
+	// Keep unused variants in the bounded cache. The caller still needs the
+	// original pixels for its own texture upload, so this entry owns a copy.
 	ready_paint_.push_back({std::move(key), std::move(format), rgba});
 	ready_paint_bytes_ += rgba.size();
 }
@@ -2065,7 +2064,7 @@ void ActorMeshRenderer::draw(const de::World &data, const std::vector<Item> &act
 				ref_key(key, c->image);
 				if (c->paint) {
 					key += 'P';
-					append_paint_key(key, *c->paint);
+					de::append_paint_key(key, *c->paint);
 					for (auto &sc : c->scaled) paint_ref_key(key, sc);
 					key += '/';
 					for (auto &sc : c->statics) paint_ref_key(key, sc);
@@ -2097,6 +2096,10 @@ void ActorMeshRenderer::draw(const de::World &data, const std::vector<Item> &act
 				auto pkey = paint_texture_key(r, *paint, scaled_key, static_key);
 				if (auto pt = painted_.find(pkey); pt != painted_.end()) return pt->second;
 				auto ready = std::ranges::find(ready_paint_, pkey, &PaintPixels::key);
+				static const bool debug_paint_cache = getenv("OPENBG_DEBUG_PAINT_CACHE") != nullptr;
+				if (debug_paint_cache)
+					fprintf(stderr, "[paint-cache] %s %s\n", ready == ready_paint_.end() ? "miss" : "hit",
+					        r.info().name.c_str());
 				if (ready != ready_paint_.end()) {
 					GLuint texture = glu::texture_rgba(ready->format.width, ready->format.height, ready->rgba.data());
 					detail_texture(texture, ready->format);

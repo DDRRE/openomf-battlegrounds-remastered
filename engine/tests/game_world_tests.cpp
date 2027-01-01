@@ -1,16 +1,18 @@
 // World behaviour on objects made in the test, without game data (an empty data folder).
 #include <algorithm>
-#include <memory>
 #include <cmath>
+#include <memory>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 
 #include "de/objects_model.h"
+#include "de/contents.h"
 #include "game/forces.h"
+#include "game/particles.h"
 #include "game/replay.h"
-#include "game/runtime.h"
 #include "game/session.h"
+#include "game/runtime.h"
 
 namespace {
 
@@ -28,6 +30,121 @@ void set_float(game::World &w, const game::GameObject *holder, const std::string
 
 // World::held_value: the value a light's reference reads (the super fireball's ExplosionActor
 // reading the fireball's LightColorModulate after it is detached).
+void test_primary_colour(game::World &w) {
+	static vm::ScriptClass cls = [] {
+		vm::ScriptClass script;
+		script.code.classes.push_back({"COMF2Fighter", 0});
+		script.code.classes.push_back({"CFaction", 0});
+		script.code.intrinsics.push_back({0, "GetColor(int,class CColorRGBA)"});
+		script.code.intrinsics.push_back({1, "GetColor(int,class CColorRGBA)"});
+		return script;
+	}();
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cls = &cls;
+	method.cm = &compiled;
+	vm::Instance instance{};
+	auto &mem = w.memory();
+	vm::Executor exec(mem, w, instance, 4096);
+	exec.start(method);
+	const uint32_t args = mem.alloc(12);
+	const uint32_t out = mem.alloc(16);
+	game::Pilot pilot;
+	pilot.colours[0] = {0.2f, 0.4f, 0.6f};
+	auto *fighter = w.create_child(nullptr, "Fighter", "Actor");
+	fighter->fighter = true;
+	fighter->pilot = &pilot;
+	auto *faction = w.create_child(nullptr, "Faction", "Actor");
+	auto colour = [&](uint32_t intrinsic, game::GameObject *object) {
+		mem.set<uint32_t>(args, object->handle);
+		mem.set<int32_t>(args + 4, 2);
+		mem.set<uint32_t>(args + 8, out);
+		mem.set<float>(out + 12, 0.5f);
+		w.intrinsic(exec, intrinsic, args);
+		return std::array{mem.get<float>(out), mem.get<float>(out + 4), mem.get<float>(out + 8), mem.get<float>(out + 12)};
+	};
+	check(colour(0, fighter) == std::array{0.2f, 0.4f, 0.6f, 1.f}, "fighter GetColor writes opaque primary regardless of requested slot");
+	check(colour(1, faction) == std::array{1.f, 1.f, 1.f, 1.f}, "faction GetColor uses opaque white without a colour");
+	w.destroy(fighter);
+	w.destroy(faction);
+}
+
+void test_instance_colour(game::World &w) {
+	static const int file_tag = 0;
+	const auto *file = reinterpret_cast<const de::ObjectsFile *>(&file_tag);
+	auto *left = w.create_child(nullptr, "Left", "Actor");
+	auto *right = w.create_child(nullptr, "Right", "Actor");
+	for (auto *holder : {left, right}) {
+		auto *value = w.create_child(holder, "TeamColor", "Value\\RGBA");
+		value->file = file;
+		value->index = 7;
+	}
+	de::ColorValue beam;
+	beam.color = std::make_shared<de::ColorValue>();
+	beam.color->object = {file, 7};
+	beam.alpha = std::make_shared<de::FloatValue>();
+	beam.alpha->value = 0.25f;
+	auto *detached = w.create_child(nullptr, "Beam", "Actor");
+	detached->detached_from = left;
+
+	static vm::ScriptClass cls = [] {
+		vm::ScriptClass script;
+		script.code.classes.push_back({"CObject", 0});
+		script.code.intrinsics.push_back({0, "SetRGBAValue(string,class CColorRGBA)"});
+		return script;
+	}();
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cls = &cls;
+	method.cm = &compiled;
+	vm::Instance instance{};
+	auto &mem = w.memory();
+	vm::Executor exec(mem, w, instance, 4096);
+	exec.start(method);
+	const uint32_t args = mem.alloc(12);
+	const uint32_t input = mem.alloc(16);
+	mem.set<uint32_t>(args, left->handle);
+	mem.set<uint32_t>(args + 4, w.string("TeamColor"));
+	mem.set<uint32_t>(args + 8, input);
+	mem.set<float>(input, 0.25f);
+	mem.set<float>(input + 4, 0.5f);
+	mem.set<float>(input + 8, 1.f);
+	mem.set<float>(input + 12, 0.5f);
+	w.intrinsic(exec, 0, args);
+	const auto changed = w.bound_colour(detached, beam);
+	check(changed && changed->eval(0) == std::array{0.25f, 0.5f, 1.f, 0.125f}, "instance colour keeps the authored alpha modulator through detachment");
+	check(!w.bound_colour(right, beam), "instance colour does not leak to a copy of the same data value");
+	check(beam.eval(0) == std::array{1.f, 1.f, 1.f, 0.25f}, "instance colour does not mutate the cached source");
+	mem.set<uint32_t>(args + 8, 0);
+	w.intrinsic(exec, 0, args);
+	const auto after_null = w.bound_colour(detached, beam);
+	check(changed && after_null && after_null->eval(0) == changed->eval(0),
+	      "a null RGBA value does not alter a previous override");
+
+	auto *wrong = w.create_child(left, "ColourCurve", "Value\\FLOAT");
+	wrong->file = file;
+	wrong->index = 8;
+	de::ColorValue wrong_colour;
+	wrong_colour.object = {file, 8};
+	mem.set<uint32_t>(args + 4, w.string("ColourCurve"));
+	mem.set<uint32_t>(args + 8, input);
+	w.intrinsic(exec, 0, args);
+	check(!w.bound_colour(left, wrong_colour), "SetRGBAValue ignores a child of another value type");
+	mem.set<uint32_t>(args + 4, w.string("AbsentColour"));
+	w.intrinsic(exec, 0, args);
+	auto *later = w.create_child(left, "AbsentColour", "Value\\RGBA");
+	later->file = file;
+	later->index = 9;
+	de::ColorValue later_colour;
+	later_colour.object = {file, 9};
+	check(!w.bound_colour(left, later_colour), "a missing RGBA child does not leave a stale override");
+
+	w.destroy(left);
+	check(!w.bound_colour(detached, beam), "instance colour is discarded with its holder");
+	w.destroy(detached);
+	w.destroy(right);
+}
+
 void test_held_value(game::World &w) {
 	// A stand-in for the data file: held_value only compares file and index.
 	static const int file_tag = 0;
@@ -79,6 +196,44 @@ void test_held_value(game::World &w) {
 
 // A method's instance locals are freed at the next tick (World::destroy_closed_instances), once,
 // and their blocks come back zeroed; instances the engine keeps (members, natives') are not freed.
+void test_paint_model(const std::filesystem::path &dir) {
+	de::World data(dir);
+	const auto file = de::new_guid();
+	de::NewObject har{"Test Fighter", "Description\\Creature\\Fighter", de::new_guid()};
+	de::NewObject model{"Model resource", "FighterModel", de::new_guid()};
+	de::NewObject wrong{"Other resource", "Image", de::new_guid()};
+	auto paint = [&](const char *name, const de::NewObject &ref, bool add_model) {
+		de::ContentsWriter contents;
+		auto chunk = contents.begin_chunk(1);
+		contents.end_chunk(chunk);
+		chunk = contents.begin_chunk(1);
+		contents.guid(har.guid);
+		auto resource = [&](const de::Guid &id) {
+			contents.boolean(true);
+			contents.u8(0x20);
+			contents.guid(file);
+			contents.guid(id);
+		};
+		resource(ref.guid);
+		if (add_model) resource(model.guid);
+		contents.end_chunk(chunk);
+		return de::NewObject{name, "Description\\FighterModelDescription", de::new_guid(), contents.take()};
+	};
+	const auto good = paint("Good paint", model, false);
+	const auto bad = paint("Wrong first resource", wrong, true);
+	data.set_file("TestPaint", de::write_objects_file("TestPaint", file, {har, model, wrong, good, bad}));
+	const auto fighter = data.by_guid(har.guid);
+	const auto expected = data.by_guid(model.guid);
+	const auto named = game::find_paint_model(data, fighter, "Good paint");
+	const auto chosen = game::paint_model(data, data.by_guid(good.guid));
+	check(expected && named.file == expected.file && named.index == expected.index,
+	      "a named paint resolves to the actual FighterModel");
+	check(expected && chosen.file == expected.file && chosen.index == expected.index,
+	      "a selected paint resolves to the same resource as a named paint");
+	check(!game::find_paint_model(data, fighter, "Unknown paint"), "unknown paint leaves the default selection");
+	check(!game::find_paint_model(data, fighter, "Wrong first resource"),
+	      "a paint whose first resource is not a FighterModel leaves the default selection");
+}
 void test_instance_reuse(game::World &w) {
 	vm::Instance inst;
 	vm::Executor ex(w.memory(), w, inst, 4096);
@@ -143,6 +298,223 @@ void test_scene_lists(game::World &w) {
 	walked = 0;
 	w.walk_affectors(~0u, [&](game::GameObject *t, bool) { walked += t == hit; return true; });
 	check(walked == 0, "scene lists: walk_affectors no longer meets it");
+}
+
+void test_remove_event_relays(game::World &w) {
+	vm::ScriptClass cls;
+	cls.code.classes.push_back({"CObject", 0});
+	cls.code.classes.push_back({"CActor", 0});
+	cls.code.classes.push_back({"CSession", 0});
+	cls.code.intrinsics.push_back({0, "RemoveEventRelays(class CClassExecutorInstance,Method(class CEvent))"});
+	cls.code.intrinsics.push_back({1, "RemoveEventRelays(class CClassExecutorInstance)"});
+	cls.code.intrinsics.push_back({2, "RemoveEventRelays(class CClassExecutorInstance)"});
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cls = &cls;
+	method.cm = &compiled;
+	game::Brain caller, carrier, other;
+	auto &mem = w.memory();
+	caller.inst.handle = mem.alloc(4);
+	carrier.inst.handle = mem.alloc(4);
+	other.inst.handle = mem.alloc(4);
+	vm::Executor exec(mem, w, caller.inst, 4096);
+	exec.start(method);
+	const uint32_t args = mem.alloc(12);
+	auto *target = w.create_child(nullptr, "Ball carrier", "Actor");
+	auto *separate = w.create_child(nullptr, "Other recipient", "Actor");
+	w.relays[target] = {{&carrier, 9}, {&caller, 9}, {&carrier, 10}, {&other, 9}};
+	w.relays[separate] = {{&carrier, 9}};
+	auto remove = [&](uint32_t overload, uint32_t executor) {
+		mem.set<uint32_t>(args, target->handle);
+		mem.set<uint32_t>(args + 4, executor);
+		mem.set<uint32_t>(args + 8, 9);
+		w.intrinsic(exec, overload, args);
+	};
+	remove(0, 0);
+	check(w.relays[target].size() == 4, "event relay removal skips a null executor");
+	remove(0, carrier.inst.handle);
+	check(w.relays[target] == decltype(w.relays)::mapped_type{{&caller, 9}, {&other, 9}},
+	      "object relay removal matches the passed executor regardless of method");
+	check(w.relays[separate].size() == 1, "event relay removal is local to the target");
+	// The synthetic VM executor has no registered World brain. Its relays
+	// use the same null caller key in AddEventRelay and the legacy removers.
+	w.relays[target].emplace_back(nullptr, 8);
+	remove(1, other.inst.handle);
+	check(w.relays[target].size() == 2, "actor relay removal keeps the legacy caller key");
+	w.relays[target].emplace_back(nullptr, 10);
+	remove(2, other.inst.handle);
+	check(w.relays[target].size() == 2, "session relay removal keeps the legacy caller key");
+	remove(0, caller.inst.handle);
+	remove(0, other.inst.handle);
+	check(!w.relays.contains(target), "the object overload releases the empty relay list");
+	w.destroy(separate);
+	w.destroy(target);
+}
+
+void test_session_actor_in_focus(game::World &w) {
+	vm::ScriptClass cls;
+	cls.code.classes.push_back({"CSession", 0});
+	cls.code.intrinsics.push_back({0, "class CActor ActorInFocus()"});
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cls = &cls;
+	method.cm = &compiled;
+	vm::Instance inst;
+	auto &mem = w.memory();
+	vm::Executor exec(mem, w, inst, 4096);
+	exec.start(method);
+	const uint32_t args = mem.alloc(4);
+	auto focus = [&](const game::GameObject *session) {
+		mem.set<uint32_t>(args, session ? session->handle : 0);
+		w.intrinsic(exec, 0, args);
+		return w.object(mem.get<uint32_t>(args));
+	};
+	auto session = std::make_shared<game::SessionState>();
+	session->obj = w.create_child(nullptr, "Match", "Session\\Standard");
+	w.sessions.push_back(session);
+	for (const char *name : {"Previous player", "Current player"}) {
+		auto slot = std::make_unique<game::SessionSlot>();
+		slot->creature = w.create_child(session->obj, name, "Actor");
+		session->slots.push_back(std::move(slot));
+	}
+	auto *earlier = session->slots[0]->creature;
+	auto *later = session->slots[1]->creature;
+	check(focus(session->obj) == nullptr, "actor in focus is empty when no creature is user controlled");
+	later->user_controlled = true;
+	check(focus(session->obj) == later, "actor in focus skips nonlocal creatures");
+	earlier->user_controlled = true;
+	check(focus(session->obj) == earlier, "actor in focus follows session slot order");
+	check(focus(nullptr) == nullptr, "a null receiver has no focus");
+	w.sessions.pop_back();
+	w.destroy(session->obj);
+}
+
+// Exercise the registrations, including the VM argument layout and the
+// distinction between an instant method and the last state entered.
+void test_creature_queries(game::World &w) {
+	game::Brain brain;
+	brain.cls.code.classes = {{"CObject::CVector", 0}, {"CCreature", 0}};
+	brain.cls.code.intrinsics = {{0, "float GetYRotation()"}, {1, "bool IsCurrentStateName(string)"}};
+	brain.exec = std::make_unique<vm::Executor>(w.memory(), w, brain.inst, 4096);
+	vm::CompiledMethod now{}, saved{};
+	now.name = "Instant()";
+	now.flags[0] = true;
+	saved.name = "CounterBlockState()";
+	saved.flags[3] = true;
+	vm::ScriptMethod active{}, state{};
+	active.cm = &now;
+	state.cm = &saved;
+	active.cls = state.cls = &brain.cls;
+	brain.exec->start(active);
+	auto *fighter = w.create_child(nullptr, "Test", "Actor");
+	fighter->brain = &brain;
+	auto &mem = w.memory();
+	const auto args = mem.alloc(8);
+	const auto vec = mem.alloc(12);
+	const auto yaw = [&](float x, float z) {
+		game::write_vec(mem, vec, {x, 5, z});
+		mem.set<uint32_t>(args, vec);
+		w.intrinsic(*brain.exec, 0, args);
+		return mem.get<float>(args);
+	};
+	check(yaw(1, 0) == 1.5707969665527344f, "vector yaw uses the original offset");
+	check(std::fabs(yaw(-1, 0) - 4.7123899f) < 1e-6f, "vector yaw stays unwrapped");
+	check(std::fabs(yaw(1, -1) - 0.7853988f) < 1e-6f, "vector yaw uses the XZ plane");
+	const auto matches = [&](const char *query) {
+		const auto len = uint32_t(strlen(query) + 1);
+		const auto text = mem.alloc(len);
+		memcpy(mem.ptr(text, len), query, len);
+		mem.set<uint32_t>(args, fighter->handle);
+		mem.set<uint32_t>(args + 4, text);
+		w.intrinsic(*brain.exec, 1, args);
+		return mem.get<uint32_t>(args) != 0;
+	};
+	check(!matches("") && !matches("Instant"), "an instant alone is not a state");
+	brain.exec->start(state);
+	brain.exec->start(active);
+	check(matches("CounterBlock") && matches(saved.name.c_str()), "state name accepts a prefix or the full name");
+	check(matches("") && !matches("Instant") && !matches("counterBlock"), "state lookup uses saved state and case");
+	saved.name = "\x80";
+	check(!matches("\x80"), "query bytes are sign extended");
+	fighter->brain = nullptr;
+	check(!matches(""), "no state on an object without a brain");
+}
+
+void test_hit_evade_interrupt() {
+	game::GameObject fighter;
+	fighter.fighter = true;
+	vm::CompiledMethod fall{}, evade{};
+	fall.name = "Fall(byte)";
+	fall.signature = "BFighter:StandardGetHit.FlyingFall(byte)";
+	evade.name = "HitEvade(byte)";
+	evade.signature = "BFighter:AirHitEvade(byte)";
+	check(game::can_state_interrupt(fighter, fall, evade), "fall can be interrupted by the 2.151 hit evade");
+	evade.name = "HitEvade(byte,bool)";
+	evade.signature = "BFighter:AirHitEvade(byte,bool)";
+	check(game::can_state_interrupt(fighter, fall, evade), "fall can be interrupted by the 2.172 hit evade");
+	evade.name = "HitEvade(byte,float)";
+	evade.signature = "BFighter:AirHitEvade(byte,float)";
+	check(!game::can_state_interrupt(fighter, fall, evade), "fall cannot be interrupted by an unrelated overload");
+}
+
+void test_destroy_particle_instance(game::World &w) {
+	static vm::ScriptClass cls = [] {
+		vm::ScriptClass script;
+		script.code.classes.push_back({"CParticleGenerator", 0});
+		script.code.intrinsics.push_back({0, "class CInstance AssureInstance(class CActor,float)"});
+		script.code.intrinsics.push_back({0, "DestroyInstance(class CActor)"});
+		return script;
+	}();
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cls = &cls;
+	method.cm = &compiled;
+	vm::Instance instance{};
+	auto &mem = w.memory();
+	vm::Executor exec(mem, w, instance, 4096);
+	exec.start(method);
+	const uint32_t args = mem.alloc(12);
+	static const int file_tag = 0;
+	const auto *file = reinterpret_cast<const de::ObjectsFile *>(&file_tag);
+	auto *generator = w.create_child(nullptr, "Generator", "ParticleGenerator");
+	auto *other_generator = w.create_child(nullptr, "Other generator", "ParticleGenerator");
+	generator->file = other_generator->file = file;
+	generator->index = 4;
+	other_generator->index = 5;
+	auto *left = w.create_child(nullptr, "Left", "Actor");
+	auto *right = w.create_child(nullptr, "Right", "Actor");
+	auto call = [&](uint32_t method_index, game::GameObject *source, game::GameObject *actor) {
+		mem.set<uint32_t>(args, source->handle);
+		mem.set<uint32_t>(args + 4, actor->handle);
+		mem.set<float>(args + 8, 0.f);
+		w.intrinsic(exec, method_index, args);
+		return mem.get<uint32_t>(args);
+	};
+	const uint32_t handle = call(0, generator, left);
+	const uint32_t other_actor = call(0, generator, right);
+	const uint32_t other_source = call(0, other_generator, left);
+	const de::ObjectRef source{file, generator->index};
+	const de::ObjectRef sibling{file, other_generator->index};
+	for (auto [ref, actor] : {std::pair{source, left}, std::pair{source, right}, std::pair{sibling, left}}) {
+		w.particles->set_generator_spawning(ref, actor, false);
+		w.particles->set_generator_size_multiplier(ref, actor, 2.f);
+	}
+	const auto overrides = w.particles->generator_overrides(source, left);
+	check(overrides.first == false && overrides.second == 2.f, "the particle system recorded both overrides");
+	call(1, generator, left);
+	call(1, generator, left);
+	const auto cleared = w.particles->generator_overrides(source, left);
+	check(!cleared.first && !cleared.second, "destroy clears only the particle system's matching pair");
+	check(w.particles->generator_overrides(source, right) == overrides, "another actor keeps the generator's overrides");
+	check(w.particles->generator_overrides(sibling, left) == overrides, "another generator keeps the actor's overrides");
+	const uint32_t recreated = call(0, generator, left);
+	check(handle && recreated && handle != recreated, "destroying a particle instance invalidates its handle and allows re-creation");
+	check(other_actor && call(0, generator, right) == other_actor, "destroying a particle instance keeps the generator's other actors");
+	check(other_source && call(0, other_generator, left) == other_source, "destroying a particle instance keeps the actor's other generators");
+	w.destroy(right);
+	w.destroy(left);
+	w.destroy(other_generator);
+	w.destroy(generator);
 }
 
 void test_landing_probe(game::World &w) {
@@ -244,74 +616,6 @@ void test_landing_probe(game::World &w) {
 		w.destroy(near_surface);
 	}
 	w.destroy(floor_surface);
-}
-
-// Exercise the registrations, including the VM argument layout and the
-// distinction between an instant method and the last state entered.
-void test_creature_queries(game::World &w) {
-	game::Brain brain;
-	brain.cls.code.classes = {{"CObject::CVector", 0}, {"CCreature", 0}};
-	brain.cls.code.intrinsics = {{0, "float GetYRotation()"}, {1, "bool IsCurrentStateName(string)"}};
-	brain.exec = std::make_unique<vm::Executor>(w.memory(), w, brain.inst, 4096);
-	vm::CompiledMethod now{}, saved{};
-	now.name = "Instant()";
-	now.flags[0] = true;
-	saved.name = "CounterBlockState()";
-	saved.flags[3] = true;
-	vm::ScriptMethod active{}, state{};
-	active.cm = &now;
-	state.cm = &saved;
-	active.cls = state.cls = &brain.cls;
-	brain.exec->start(active);
-	auto *fighter = w.create_child(nullptr, "Test", "Actor");
-	fighter->brain = &brain;
-	auto &mem = w.memory();
-	const auto args = mem.alloc(8);
-	const auto vec = mem.alloc(12);
-	const auto yaw = [&](float x, float z) {
-		game::write_vec(mem, vec, {x, 5, z});
-		mem.set<uint32_t>(args, vec);
-		w.intrinsic(*brain.exec, 0, args);
-		return mem.get<float>(args);
-	};
-	check(yaw(1, 0) == 1.5707969665527344f, "vector yaw uses the original offset");
-	check(std::fabs(yaw(-1, 0) - 4.7123899f) < 1e-6f, "vector yaw stays unwrapped");
-	check(std::fabs(yaw(1, -1) - 0.7853988f) < 1e-6f, "vector yaw uses the XZ plane");
-	const auto matches = [&](const char *query) {
-		const auto len = uint32_t(strlen(query) + 1);
-		const auto text = mem.alloc(len);
-		memcpy(mem.ptr(text, len), query, len);
-		mem.set<uint32_t>(args, fighter->handle);
-		mem.set<uint32_t>(args + 4, text);
-		w.intrinsic(*brain.exec, 1, args);
-		return mem.get<uint32_t>(args) != 0;
-	};
-	check(!matches("") && !matches("Instant"), "an instant alone is not a state");
-	brain.exec->start(state);
-	brain.exec->start(active);
-	check(matches("CounterBlock") && matches(saved.name.c_str()), "state name accepts a prefix or the full name");
-	check(matches("") && !matches("Instant") && !matches("counterBlock"), "state lookup uses saved state and case");
-	saved.name = "\x80";
-	check(!matches("\x80"), "query bytes are sign extended");
-	fighter->brain = nullptr;
-	check(!matches(""), "no state on an object without a brain");
-}
-
-void test_hit_evade_interrupt() {
-	game::GameObject fighter;
-	fighter.fighter = true;
-	vm::CompiledMethod fall{}, evade{};
-	fall.name = "Fall(byte)";
-	fall.signature = "BFighter:StandardGetHit.FlyingFall(byte)";
-	evade.name = "HitEvade(byte)";
-	evade.signature = "BFighter:AirHitEvade(byte)";
-	check(game::can_state_interrupt(fighter, fall, evade), "fall can be interrupted by the 2.151 hit evade");
-	evade.name = "HitEvade(byte,bool)";
-	evade.signature = "BFighter:AirHitEvade(byte,bool)";
-	check(game::can_state_interrupt(fighter, fall, evade), "fall can be interrupted by the 2.172 hit evade");
-	evade.name = "HitEvade(byte,float)";
-	evade.signature = "BFighter:AirHitEvade(byte,float)";
-	check(!game::can_state_interrupt(fighter, fall, evade), "fall cannot be interrupted by an unrelated overload");
 }
 
 void test_joystick_orientation(game::World &w) {
@@ -455,226 +759,6 @@ void test_attack_owner_copy(const std::filesystem::path &dir) {
 	check(mem.get<uint32_t>(args) == 0, "a copied attack cannot resolve a destroyed owner");
 }
 
-void test_remove_event_relays(game::World &w) {
-	vm::ScriptClass cls;
-	cls.code.classes.push_back({"CObject", 0});
-	cls.code.classes.push_back({"CActor", 0});
-	cls.code.classes.push_back({"CSession", 0});
-	cls.code.intrinsics.push_back({0, "RemoveEventRelays(class CClassExecutorInstance,Method(class CEvent))"});
-	cls.code.intrinsics.push_back({1, "RemoveEventRelays(class CClassExecutorInstance)"});
-	cls.code.intrinsics.push_back({2, "RemoveEventRelays(class CClassExecutorInstance)"});
-	vm::CompiledMethod compiled{};
-	vm::ScriptMethod method;
-	method.cls = &cls;
-	method.cm = &compiled;
-	game::Brain caller, carrier, other;
-	auto &mem = w.memory();
-	caller.inst.handle = mem.alloc(4);
-	carrier.inst.handle = mem.alloc(4);
-	other.inst.handle = mem.alloc(4);
-	vm::Executor exec(mem, w, caller.inst, 4096);
-	exec.start(method);
-	const uint32_t args = mem.alloc(12);
-	auto *target = w.create_child(nullptr, "Ball carrier", "Actor");
-	auto *separate = w.create_child(nullptr, "Other recipient", "Actor");
-	w.relays[target] = {{&carrier, 9}, {&caller, 9}, {&carrier, 10}, {&other, 9}};
-	w.relays[separate] = {{&carrier, 9}};
-	auto remove = [&](uint32_t overload, uint32_t executor) {
-		mem.set<uint32_t>(args, target->handle);
-		mem.set<uint32_t>(args + 4, executor);
-		mem.set<uint32_t>(args + 8, 9);
-		w.intrinsic(exec, overload, args);
-	};
-	remove(0, 0);
-	check(w.relays[target].size() == 4, "event relay removal skips a null executor");
-	remove(0, carrier.inst.handle);
-	check(w.relays[target] == decltype(w.relays)::mapped_type{{&caller, 9}, {&other, 9}},
-	      "object relay removal matches the passed executor regardless of method");
-	check(w.relays[separate].size() == 1, "event relay removal is local to the target");
-	remove(1, caller.inst.handle);
-	remove(2, other.inst.handle);
-	check(!w.relays.contains(target), "actor and session relay removal share executor matching");
-	w.destroy(separate);
-	w.destroy(target);
-}
-
-void test_session_actor_in_focus(game::World &w) {
-	vm::ScriptClass cls;
-	cls.code.classes.push_back({"CSession", 0});
-	cls.code.intrinsics.push_back({0, "class CActor ActorInFocus()"});
-	vm::CompiledMethod compiled{};
-	vm::ScriptMethod method;
-	method.cls = &cls;
-	method.cm = &compiled;
-	vm::Instance inst;
-	auto &mem = w.memory();
-	vm::Executor exec(mem, w, inst, 4096);
-	exec.start(method);
-	const uint32_t args = mem.alloc(4);
-	auto focus = [&](const game::GameObject *session) {
-		mem.set<uint32_t>(args, session ? session->handle : 0);
-		w.intrinsic(exec, 0, args);
-		return w.object(mem.get<uint32_t>(args));
-	};
-	auto session = std::make_shared<game::SessionState>();
-	session->obj = w.create_child(nullptr, "Match", "Session\\Standard");
-	w.sessions.push_back(session);
-	for (const char *name : {"Previous player", "Current player"}) {
-		auto slot = std::make_unique<game::SessionSlot>();
-		slot->creature = w.create_child(session->obj, name, "Actor");
-		session->slots.push_back(std::move(slot));
-	}
-	auto *earlier = session->slots[0]->creature;
-	auto *later = session->slots[1]->creature;
-	check(focus(session->obj) == nullptr, "actor in focus is empty when no creature is user controlled");
-	later->user_controlled = true;
-	check(focus(session->obj) == later, "actor in focus skips nonlocal creatures");
-	earlier->user_controlled = true;
-	check(focus(session->obj) == earlier, "actor in focus follows session slot order");
-	check(focus(nullptr) == nullptr, "a null receiver has no focus");
-	w.sessions.pop_back();
-	w.destroy(session->obj);
-}
-
-void test_primary_colour(game::World &w) {
-	static vm::ScriptClass cls = [] {
-		vm::ScriptClass script;
-		script.code.classes.push_back({"COMF2Fighter", 0});
-		script.code.classes.push_back({"CFaction", 0});
-		script.code.intrinsics.push_back({0, "GetColor(int,class CColorRGBA)"});
-		script.code.intrinsics.push_back({1, "GetColor(int,class CColorRGBA)"});
-		return script;
-	}();
-	vm::CompiledMethod compiled{};
-	vm::ScriptMethod method;
-	method.cls = &cls;
-	method.cm = &compiled;
-	vm::Instance instance{};
-	auto &mem = w.memory();
-	vm::Executor exec(mem, w, instance, 4096);
-	exec.start(method);
-	const uint32_t args = mem.alloc(12);
-	const uint32_t out = mem.alloc(16);
-	game::Pilot pilot;
-	pilot.colours[0] = {0.2f, 0.4f, 0.6f};
-	auto *fighter = w.create_child(nullptr, "Fighter", "Actor");
-	fighter->fighter = true;
-	fighter->pilot = &pilot;
-	auto *faction = w.create_child(nullptr, "Faction", "Actor");
-	auto colour = [&](uint32_t intrinsic, game::GameObject *object) {
-		mem.set<uint32_t>(args, object->handle);
-		mem.set<int32_t>(args + 4, 2);
-		mem.set<uint32_t>(args + 8, out);
-		mem.set<float>(out + 12, 0.5f);
-		w.intrinsic(exec, intrinsic, args);
-		return std::array{mem.get<float>(out), mem.get<float>(out + 4), mem.get<float>(out + 8), mem.get<float>(out + 12)};
-	};
-	check(colour(0, fighter) == std::array{0.2f, 0.4f, 0.6f, 1.f}, "fighter GetColor writes opaque primary regardless of requested slot");
-	check(colour(1, faction) == std::array{1.f, 1.f, 1.f, 1.f}, "faction GetColor uses opaque white without a colour");
-	w.destroy(fighter);
-	w.destroy(faction);
-}
-
-void test_instance_colour(game::World &w) {
-	static const int file_tag = 0;
-	const auto *file = reinterpret_cast<const de::ObjectsFile *>(&file_tag);
-	auto *left = w.create_child(nullptr, "Left", "Actor");
-	auto *right = w.create_child(nullptr, "Right", "Actor");
-	for (auto *holder : {left, right}) {
-		auto *value = w.create_child(holder, "TeamColor", "Value\\RGBA");
-		value->file = file;
-		value->index = 7;
-	}
-	de::ColorValue beam;
-	beam.color = std::make_shared<de::ColorValue>();
-	beam.color->object = {file, 7};
-	beam.alpha = std::make_shared<de::FloatValue>();
-	beam.alpha->value = 0.25f;
-	auto *detached = w.create_child(nullptr, "Beam", "Actor");
-	detached->detached_from = left;
-
-	static vm::ScriptClass cls = [] {
-		vm::ScriptClass script;
-		script.code.classes.push_back({"CObject", 0});
-		script.code.intrinsics.push_back({0, "SetRGBAValue(string,class CColorRGBA)"});
-		return script;
-	}();
-	vm::CompiledMethod compiled{};
-	vm::ScriptMethod method;
-	method.cls = &cls;
-	method.cm = &compiled;
-	vm::Instance instance{};
-	auto &mem = w.memory();
-	vm::Executor exec(mem, w, instance, 4096);
-	exec.start(method);
-	const uint32_t args = mem.alloc(12);
-	const uint32_t input = mem.alloc(16);
-	mem.set<uint32_t>(args, left->handle);
-	mem.set<uint32_t>(args + 4, w.string("TeamColor"));
-	mem.set<uint32_t>(args + 8, input);
-	mem.set<float>(input, 0.25f);
-	mem.set<float>(input + 4, 0.5f);
-	mem.set<float>(input + 8, 1.f);
-	mem.set<float>(input + 12, 0.5f);
-	w.intrinsic(exec, 0, args);
-	const auto changed = w.bound_colour(detached, beam);
-	check(changed && changed->eval(0) == std::array{0.25f, 0.5f, 1.f, 0.125f}, "instance colour keeps the authored alpha modulator through detachment");
-	check(!w.bound_colour(right, beam), "instance colour does not leak to a copy of the same data value");
-	check(beam.eval(0) == std::array{1.f, 1.f, 1.f, 0.25f}, "instance colour does not mutate the cached source");
-	w.destroy(left);
-	check(!w.bound_colour(detached, beam), "instance colour is discarded with its holder");
-	w.destroy(detached);
-	w.destroy(right);
-}
-
-void test_destroy_particle_instance(game::World &w) {
-	static vm::ScriptClass cls = [] {
-		vm::ScriptClass script;
-		script.code.classes.push_back({"CParticleGenerator", 0});
-		script.code.intrinsics.push_back({0, "class CInstance AssureInstance(class CActor,float)"});
-		script.code.intrinsics.push_back({0, "DestroyInstance(class CActor)"});
-		return script;
-	}();
-	vm::CompiledMethod compiled{};
-	vm::ScriptMethod method;
-	method.cls = &cls;
-	method.cm = &compiled;
-	vm::Instance instance{};
-	auto &mem = w.memory();
-	vm::Executor exec(mem, w, instance, 4096);
-	exec.start(method);
-	const uint32_t args = mem.alloc(12);
-	static const int file_tag = 0;
-	const auto *file = reinterpret_cast<const de::ObjectsFile *>(&file_tag);
-	auto *generator = w.create_child(nullptr, "Generator", "ParticleGenerator");
-	auto *other_generator = w.create_child(nullptr, "Other generator", "ParticleGenerator");
-	generator->file = other_generator->file = file;
-	generator->index = 4;
-	other_generator->index = 5;
-	auto *left = w.create_child(nullptr, "Left", "Actor");
-	auto *right = w.create_child(nullptr, "Right", "Actor");
-	auto call = [&](uint32_t method_index, game::GameObject *source, game::GameObject *actor) {
-		mem.set<uint32_t>(args, source->handle);
-		mem.set<uint32_t>(args + 4, actor->handle);
-		mem.set<float>(args + 8, 0.f);
-		w.intrinsic(exec, method_index, args);
-		return mem.get<uint32_t>(args);
-	};
-	const uint32_t handle = call(0, generator, left);
-	const uint32_t other_actor = call(0, generator, right);
-	const uint32_t other_source = call(0, other_generator, left);
-	call(1, generator, left);
-	call(1, generator, left);
-	const uint32_t recreated = call(0, generator, left);
-	check(handle && recreated && handle != recreated, "destroying a particle instance invalidates its handle and allows re-creation");
-	check(other_actor && call(0, generator, right) == other_actor, "destroying a particle instance keeps the generator's other actors");
-	check(other_source && call(0, other_generator, left) == other_source, "destroying a particle instance keeps the actor's other generators");
-	w.destroy(right);
-	w.destroy(left);
-	w.destroy(other_generator);
-	w.destroy(generator);
-}
-
 }  // namespace
 
 int main() {
@@ -682,21 +766,49 @@ int main() {
 	std::filesystem::create_directories(dir);
 	{
 		game::World w(dir);
+		test_paint_model(dir);
+	}
+	{
+		game::World w(dir);
 		test_held_value(w);
 		test_instance_reuse(w);
 		test_scene_lists(w);
-		test_landing_probe(w);
-		test_hit_evade_interrupt();
-		test_creature_queries(w);
-		test_joystick_orientation(w);
-		test_local_input_clock(dir);
-		test_air_attack_guide(w);
-		test_attack_owner_copy(dir);
 		test_remove_event_relays(w);
 		test_session_actor_in_focus(w);
+	}
+	{
+		game::World w(dir);
 		test_primary_colour(w);
 		test_instance_colour(w);
+	}
+	{
+		game::World w(dir);
+		test_hit_evade_interrupt();
+		test_creature_queries(w);
+	}
+	{
+		game::World w(dir);
 		test_destroy_particle_instance(w);
+	}
+	{
+		game::World w(dir);
+		test_landing_probe(w);
+	}
+	{
+		game::World w(dir);
+		test_joystick_orientation(w);
+	}
+	{
+		game::World w(dir);
+		test_local_input_clock(dir);
+	}
+	{
+		game::World w(dir);
+		test_air_attack_guide(w);
+	}
+	{
+		game::World w(dir);
+		test_attack_owner_copy(dir);
 	}
 	printf("%s (%d failures)\n", failures ? "FAIL" : "OK", failures);
 	return failures != 0;

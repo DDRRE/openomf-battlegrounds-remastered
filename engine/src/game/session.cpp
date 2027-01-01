@@ -72,6 +72,23 @@ std::vector<de::ObjectRef> passive_references(const de::World &data, const de::O
 	return out;
 }
 
+de::ObjectRef paint_model(const de::World &data, const de::ObjectRef &paint_description) {
+	if (!paint_description) return {};
+	const auto references = passive_references(data, paint_description);
+	if (references.empty() || references.front().info().class_path != "FighterModel") return {};
+	return references.front();
+}
+
+de::ObjectRef find_paint_model(const de::World &data, const de::ObjectRef &fighter_description, const std::string &name) {
+	for (const auto &paint : fighter_models(data, fighter_description)) {
+		if (paint.info().name == name) {
+			if (auto model = paint_model(data, paint)) return model;
+		}
+	}
+	return {};
+}
+
+
 namespace {
 
 // ClassExecutor (Core 0x701434b0): contents [name][entry state name]; references: its class.
@@ -1641,23 +1658,29 @@ void register_session_natives(World &w) {
 			if (GameObject *o = c.self()) c.world.relays[o].push_back({c.world.brain_of(c.ex), c.arg<uint32_t>(1)});
 		});
 	}
-	// RemoveEventRelaysCaller (Core 2.172 0x200468c0 for CObject): remove
-	// every relay for the passed executor on this object. The CObject
-	// signature also declares a method, but the stock caller never reads it.
+	// The actor and session overloads use the same caller key as AddEventRelay
+	// (Core 2.123 0x200914a0 and 0x201fef30).
+	auto remove_relays = [](const NativeContext &c, auto match) {
+		auto it = c.world.relays.find(c.self());
+		if (it == c.world.relays.end()) return;
+		std::erase_if(it->second, [&](const auto &relay) { return match(relay.first); });
+		if (it->second.empty()) c.world.relays.erase(it);
+	};
 	for (const char *k : {"CSession::RemoveEventRelays(class CClassExecutorInstance)",
-	                      "CActor::RemoveEventRelays(class CClassExecutorInstance)",
-	                      "CObject::RemoveEventRelays(class CClassExecutorInstance,Method(class CEvent))"}) {
-		reg(k, [](const NativeContext &c) {
-			const uint32_t executor = c.arg<uint32_t>(0);
-			if (!executor) return;
-			auto it = c.world.relays.find(c.self());
-			if (it == c.world.relays.end()) return;
-			std::erase_if(it->second, [executor](const auto &relay) {
-				return relay.first && relay.first->inst.handle == executor;
-			});
-			if (it->second.empty()) c.world.relays.erase(it);
+	                      "CActor::RemoveEventRelays(class CClassExecutorInstance)"}) {
+		reg(k, [remove_relays](const NativeContext &c) {
+			const auto *caller = c.world.brain_of(c.ex);
+			remove_relays(c, [caller](const Brain *brain) { return brain == caller; });
 		});
 	}
+	// Core 2.172 0x200468c0: the CObject overload uses the supplied executor.
+	// Without one there is no relay to match. The method argument is unused.
+	reg("CObject::RemoveEventRelays(class CClassExecutorInstance,Method(class CEvent))",
+	    [remove_relays](const NativeContext &c) {
+		const uint32_t executor = c.arg<uint32_t>(0);
+		if (!executor) return;
+		remove_relays(c, [executor](const Brain *brain) { return brain && brain->inst.handle == executor; });
+	});
 
 	// --- Clients --------------------------------------------------------------------------------
 	auto client = [S](const NativeContext &c) -> SessionClient * {

@@ -829,7 +829,7 @@ static void DmPerformance_handleSegmentMessage(DmPerformance* slf, DmMessage_Seg
 		DmBand_release(slf->band);
 
 		slf->time = 0;
-		slf->time_fraction = 0;
+		slf->time_fraction = 0.;
 		slf->style = NULL;
 		slf->segment = NULL;
 		slf->band = NULL;
@@ -842,9 +842,9 @@ static void DmPerformance_handleSegmentMessage(DmPerformance* slf, DmMessage_Seg
 	          msg->loop + 1,
 	          msg->segment->repeats);
 
-	// Reset the time to combat drift
+	// Reset both parts of the clock at a segment start.
 	slf->time = 0;
-	slf->time_fraction = 0;
+	slf->time_fraction = 0.;
 
 	// Import all the new segment's messages
 	// NOTE: If we have a different `play_start` or `loop_start`, we need to discard messages
@@ -1065,11 +1065,10 @@ DmResult DmPerformance_renderPcm(DmPerformance* slf, void* buf, size_t len, DmRe
 			ok_midi = msg_midi.time < msg_ctrl.time;
 		}
 
-		DmMessage* queued = ok_ctrl ? &msg_ctrl : &msg_midi;
-		uint32_t time_offset = (uint32_t) max_s32((int) queued->time - (int) slf->time, 0);
-		// Dropping sub-tick time on each callback puts musical events
-		// behind the segment clock. Interpolation quality is unrelated.
-		const double delta = time_offset - slf->time_fraction;
+		const DmMessage* queued = ok_ctrl ? &msg_ctrl : &msg_midi;
+		const double delta = queued->time > slf->time
+		    ? (double)(queued->time - slf->time) - slf->time_fraction : 0.;
+		// Round once to an audio frame, carrying sub-tick time between calls.
 		const double frames = delta > 0. ? ceil(delta / DmPerformance_ticks_per_frame(slf) - 1e-8) : 0.;
 		if (frames > (len - sample) / channels) break;
 		const uint32_t offset_samples = (uint32_t)frames * channels;

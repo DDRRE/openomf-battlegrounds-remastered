@@ -157,6 +157,15 @@ void ParticleSystem::set_generator_size_multiplier(const de::ObjectRef &generato
 	}
 }
 
+std::pair<std::optional<bool>, std::optional<float>>
+ParticleSystem::generator_overrides(const de::ObjectRef &generator, const GameObject *actor) const {
+	const auto key = std::make_pair(std::make_pair(generator.file, generator.index), actor);
+	const auto spawning = generator_spawning_.find(key);
+	const auto size = generator_size_.find(key);
+	return {spawning == generator_spawning_.end() ? std::nullopt : std::optional<bool>{spawning->second},
+	        size == generator_size_.end() ? std::nullopt : std::optional<float>{size->second}};
+}
+
 void ParticleSystem::destroy_generator_instance(const de::ObjectRef &generator, const GameObject *actor) {
 	const auto key = std::make_pair(std::make_pair(generator.file, generator.index), actor);
 	generator_spawning_.erase(key);

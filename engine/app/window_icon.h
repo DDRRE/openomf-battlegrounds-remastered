@@ -2,7 +2,6 @@
 
 #include <SDL.h>
 
-#include <cstdlib>
 #include <filesystem>
 
 #ifdef _WIN32
@@ -28,7 +27,6 @@ public:
 		SDL_VERSION(&info.version);
 		if (window_ || !SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_WINDOWS) return;
 
-		if (const wchar_t *path = _wgetenv(L"OPENBG_WINDOW_ICON"); path && *path) load_file(path);
 		std::error_code error;
 		const auto root = std::filesystem::absolute(data_directory / "..", error).lexically_normal();
 		if (!error && !large_ && !small_) {

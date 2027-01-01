@@ -6,8 +6,10 @@
 #include <string>
 #include <vector>
 
+#include "de/paint_texture_key.h"
 #include "game/bone_channels.h"
 #include "game/hit_effect_packet.h"
+#include "game/replay.h"
 #include "game/native_math.h"
 #include "game/loading_links.h"
 
@@ -43,6 +45,29 @@ std::vector<int> walk(int order, int n, int count) {
 }  // namespace
 
 int main() {
+	{
+		std::array<std::array<float, 3>, 3> paint{};
+		auto alternate = paint;
+		alternate[1][2] = .5f;
+		std::string scaled, statics, another_scaled;
+		de::append_paint_ref(scaled, 7, 5);
+		de::append_paint_ref(statics, 7, 6);
+		de::append_paint_ref(another_scaled, 8, 5);
+		const auto key = de::paint_texture_key(7, 4, paint, scaled, statics);
+		check(key == de::paint_texture_key(7, 4, paint, scaled, statics), "matching paint inputs share a cache key");
+		check(key != de::paint_texture_key(7, 4, alternate, scaled, statics), "different paint never shares a cache key");
+		check(key != de::paint_texture_key(8, 4, paint, scaled, statics), "image source files contribute to paint identity");
+		check(key != de::paint_texture_key(7, 8, paint, scaled, statics), "image indices contribute to paint identity");
+		check(key != de::paint_texture_key(7, 4, paint, statics, scaled), "scaled and static layers are distinct");
+		check(key != de::paint_texture_key(7, 4, paint, another_scaled, statics), "a different scaled source changes the key");
+	}
+
+	using game::replay_seek_delta;
+	check(replay_seek_delta(3000, .75, 750, 1.5) == 1000, "Turbo slider advances in scene time");
+	check(replay_seek_delta(3000, .25, 2250, 1.5) == -1000, "Turbo slider reverses in scene time");
+	check(replay_seek_delta(3000, .5, 0, 1) == 1500, "normal speed unchanged");
+	check(replay_seek_delta(3000, .25, 0, .5) == 1500, "slow replay");
+	check(replay_seek_delta(3000, 1, 0, 0) == 0, "inactive clock stays parked");
 	// RaiseToPower through __ftol.
 	check(game::ftol(std::pow(2.0, 3.0)) == 8, "ftol: 2^3 = 8");
 	check(game::ftol(-2.7) == -2 && game::ftol(2.7) == 2, "ftol truncates towards zero");

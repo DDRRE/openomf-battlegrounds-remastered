@@ -238,8 +238,8 @@ void MusicPlayer::update(game::World &world) {
 	} else if (sp.playing && sp.active) {
 		// Load the likely successor outside the notification window. The
 		// mood at almost-end still decides which segment actually plays.
-		if (auto *next=world.music->jump(sp.active,sp.mood); next && !segments_.contains(next))
-			segment(world,next);
+		if (auto *next = world.music->jump(sp.active, sp.mood); next && !segments_.contains(next))
+			segment(world, next);
 	}
 }
 

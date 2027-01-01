@@ -1297,8 +1297,11 @@ bool add_lagged_state(StateManager &sm, uint32_t t, const std::vector<uint8_t> &
 
 }  // namespace
 
-// DE_COMF2Fighter::CanStateInterrupt: Fall(byte) may give way to HitEvade(byte), or to
-// HitEvade(byte,bool) in 2.172. The stock comparison uses the compiled method's short name.
+// DE_COMF2Fighter::CanStateInterrupt (OMF 2.096 0x1072aad0, DE_CActor rejects):
+// Fall(byte) may give way to HitEvade(byte) or the boolean overload in 2.172.
+// The compiled name is the short string read from the method header. A full
+// signature can also include the class and state path, so keep its existing
+// short-name fallback for callers whose compiled name is absent or qualified.
 bool can_state_interrupt(const GameObject &actor, const vm::CompiledMethod &current, const vm::CompiledMethod &next) {
 	if (!actor.fighter) return false;
 	auto own = [](const std::string &m) {

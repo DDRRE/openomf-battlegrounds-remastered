@@ -550,13 +550,14 @@ void register_script_natives(World &w) {
 	reg("CObject::SetBOOLValue(string,bool)", [set_bits](const NativeContext &c) { set_bits(c, c.arg<uint32_t>(1) ? 1 : 0); });
 	reg("CObject::SetINTValue(string,int)", [set_bits](const NativeContext &c) { set_bits(c, c.arg<uint32_t>(1)); });
 	reg("CObject::SetFLOATValue(string,float)", [set_bits](const NativeContext &c) { set_bits(c, c.arg<uint32_t>(1)); });
-	// Core 2.172 0x2003d1f0 accepts a named RGBA value, creating it if absent.
+	// Override an authored RGBA child so the renderer can resolve its object reference.
 	reg("CObject::SetRGBAValue(string,class CColorRGBA)", [holder](const NativeContext &c) {
 		GameObject *o = holder(c);
 		const uint32_t input = c.arg<uint32_t>(1);
 		if (!o || !input) return;
 		const std::string name = c.arg_string(0);
-		if (auto *child = value_child(o, name); child && !child->is("Value\\RGBA")) return;
+		const auto *child = value_child(o, name);
+		if (!child || !child->is("Value\\RGBA")) return;
 		std::array<float, 4> rgba;
 		for (uint32_t i = 0; i < rgba.size(); ++i) rgba[i] = c.mem().get<float>(input + i * 4);
 		c.world.set_rgba_value(o, name, rgba);

@@ -134,17 +134,20 @@ void register_core_natives(World &w) {
 		c.ret_object(o && i >= 0 && size_t(i) < o->children.size() ? o->children[size_t(i)] : nullptr);
 	});
 	reg("CObject::class CObject FindChildByName(string)", [](const NativeContext &c) {
-		auto *owner=c.self();
-		const auto name=c.arg_string(0);
-		auto *child=find_child(owner,name);
-		if (!child && owner && owner->file && owner->shape!=GameObject::Shape::None) {
+		auto *owner = c.self();
+		const auto name = c.arg_string(0);
+		auto *child = find_child(owner, name);
+		if (!child && owner && owner->file && owner->shape != GameObject::Shape::None) {
 			// A scene affector's material properties are its attached objects
 			// in Core. The host keeps the per-affector copies in ForceSystem.
 			// Return the same copy that will receive the material's force.
-			for (const auto &ref : c.world.actor_properties({owner->file,owner->index})) {
-				if (!ref || ref.info().name!=name || ref.info().class_path.rfind("UniqueActorProperty\\Material",0)!=0) continue;
+			for (const auto &ref : c.world.actor_properties({owner->file, owner->index})) {
+				if (!ref || ref.info().name != name || !ref.info().class_path.starts_with("UniqueActorProperty\\Material")) continue;
 				for (auto *material : c.world.forces->materials_of(*owner)) {
-					if (material->file==ref.file && material->index==ref.index) { child=material; break; }
+					if (material->file == ref.file && material->index == ref.index) {
+						child = material;
+						break;
+					}
 				}
 				if (child) break;
 			}
@@ -1207,7 +1210,8 @@ void register_core_natives(World &w) {
 	});
 
 	// IsCurrentStateNameCaller (2.172 Creature 0x10214580): IsPrefix on the saved
-	// state (+0xf0), short signature (+0x98). The query bytes are sign extended.
+	// state (+0xf0), short signature (+0x98). Core IsPrefix (0x200290f0)
+	// compares unsigned stored bytes against sign-extended query bytes.
 	reg("CCreature::bool IsCurrentStateName(string)", [](const NativeContext &c) {
 		auto *o = c.self();
 		auto *m = o && o->brain && o->brain->exec ? o->brain->exec->state() : nullptr;

@@ -1441,9 +1441,9 @@ public:
 		if (end <= 0) return;
 		if (slider_ != last_slider_) {
 			const auto *session = replay_session(w);
-			const double scale = session && session->obj ? w.scene_clock(session->obj).scale : 0.;
-			if (scale > 0.) {
-				const double shift = (double(end) * slider_ - w.scene_ms()) / scale;
+			if (session && session->obj) {
+				const double scale = w.scene_clock(session->obj).scale;
+				const double shift = replay_seek_delta(end, slider_, w.scene_ms(), scale);
 				if (shift != 0.) {
 					w.replay_sound.seek(now, shift < 0.);
 					w.passed_ms += shift;

@@ -1,4 +1,6 @@
 #include <atomic>
+#include <optional>
+#include <span>
 #include "de/scene.h"
 
 #include "de/lighting.h"
@@ -257,8 +259,7 @@ std::vector<std::vector<uint8_t>> pe_deobjects_resources(const std::vector<uint8
 	return out;
 }
 
-CursorImage read_game_cursor(const std::filesystem::path &data_dir) {
-	const auto module = read_file(engine_directory(data_dir) / "Core.ModuleDLL");
+CursorImage decode_game_cursor(const std::vector<uint8_t> &module) {
 	// Core's EnsureMouseCursor uses group 111 for the normal arrow on Windows NT.
 	for (auto group : pe_resources(module, {}, 12, 111)) {
 		if (group.size() < 6 || u16_at(group, 0) != 0 || u16_at(group, 2) != 2) continue;
@@ -273,6 +274,10 @@ CursorImage read_game_cursor(const std::filesystem::path &data_dir) {
 		}
 	}
 	return {};
+}
+
+CursorImage read_game_cursor(const std::filesystem::path &data_dir) {
+	return decode_game_cursor(read_file(engine_directory(data_dir) / "Core.ModuleDLL"));
 }
 
 void World::add(const std::string &stem, std::vector<uint8_t> data, bool overrides) {
