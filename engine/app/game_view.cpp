@@ -7,6 +7,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <set>
 #include <stdexcept>
 
@@ -507,6 +508,20 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 	if (camera_override) camera_override(dw, dh, proj, view, eye);
 	glu::mul(vp, proj, view);
 	memcpy(drawn_vp.data(), vp, sizeof vp);
+	if (glance.trace && !capture_camera && viewed && viewed->actor) {
+		const auto *a = viewed->actor;
+		auto front = a->world().rotate({0,0,1});
+		const auto &in = world.input;
+		unsigned cmd=in.up+2*in.down+4*in.left+8*in.right+16*in.left_punch+32*in.right_punch+
+		             64*in.left_kick+128*in.right_kick+256*in.evade+512*in.jump+1024*in.duck;
+		// A dedicated file keeps network status output from splitting test rows.
+		static const char *log_name=std::getenv("OPENBG_GLANCE_LOG");
+		static const std::unique_ptr<FILE,decltype(&std::fclose)> camera_log(
+			log_name ? std::fopen(log_name,"w") : nullptr,&std::fclose);
+		fprintf(camera_log ? camera_log.get() : stderr,"[glance] %d %u %d %.3f %u %u %u %u %08x %.6f %.6f %.6f %.4f %.4f %.4f %.5f %.5f %.5f\n",
+		        fr,a->handle,int(player_camera),glance.angle(),cmd,a->current_target,a->target_checked,a->target_chosen,
+		        game::crt_rand_state(),front[0],front[1],front[2],eye[0],eye[1],eye[2],-view[2],-view[6],-view[10]);
+	}
 	// CRenderer::ConvertFromWorldToScreen for the HUD: screen fractions (y up), view depth.
 	if (!capture_camera) {
 		if (!glance.moved()) memcpy(screen_vp.data(), vp, sizeof vp);
