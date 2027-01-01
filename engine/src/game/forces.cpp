@@ -1415,7 +1415,9 @@ void register_force_natives(World &w) {
 	reg("COMF2Fighter::bool IsNavigable(class CVector)", [](const NativeContext &c) {
 		const Vec point = read_vec(c.mem(), c.arg<uint32_t>(0));
 		const Vec above = add(point, {0, 10, 0}), below = sub(point, {0, 10, 0});
-		auto hits = segment_hits(c.world, above, below, 0x200000);
+		auto *fighter = c.self();
+		const uint32_t groups = fighter ? c.world.forces->surfaces(*fighter).groups : 0;
+		auto hits = segment_hits(c.world, above, below, groups ? groups : 0x200000);
 		if (hits.empty()) {
 			c.ret_bool(false);
 			return;
