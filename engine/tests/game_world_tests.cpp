@@ -176,9 +176,17 @@ void test_remove_event_relays(game::World &w) {
 	check(w.relays[target] == decltype(w.relays)::mapped_type{{&caller, 9}, {&other, 9}},
 	      "object relay removal matches the passed executor regardless of method");
 	check(w.relays[separate].size() == 1, "event relay removal is local to the target");
-	remove(1, caller.inst.handle);
+	// The synthetic VM executor has no registered World brain. Its relays
+	// use the same null caller key in AddEventRelay and the legacy removers.
+	w.relays[target].emplace_back(nullptr, 8);
+	remove(1, other.inst.handle);
+	check(w.relays[target].size() == 2, "actor relay removal keeps the legacy caller key");
+	w.relays[target].emplace_back(nullptr, 10);
 	remove(2, other.inst.handle);
-	check(!w.relays.contains(target), "actor and session relay removal share executor matching");
+	check(w.relays[target].size() == 2, "session relay removal keeps the legacy caller key");
+	remove(0, caller.inst.handle);
+	remove(0, other.inst.handle);
+	check(!w.relays.contains(target), "the object overload releases the empty relay list");
 	w.destroy(separate);
 	w.destroy(target);
 }
