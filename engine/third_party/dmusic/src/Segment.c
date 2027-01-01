@@ -112,14 +112,13 @@ double DmSegment_getLength(DmSegment const* slf) {
 
 	for (unsigned i = 0; i < slf->messages.length; ++i) {
 		DmMessage* msg = &slf->messages.data[i];
-		if (msg->type != DmMessage_TEMPO) {
+		if (msg->type != DmMessage_TEMPO || msg->time < offset || msg->time > slf->length) {
 			continue;
 		}
 
 		uint32_t ticks = msg->time - offset;
-		tempo = msg->tempo.tempo;
-
 		duration += ticks / Dm_getTicksPerSecond(signature, tempo);
+		if (msg->tempo.tempo > 0.) tempo = msg->tempo.tempo;
 		offset = msg->time;
 	}
 
