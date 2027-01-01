@@ -176,10 +176,8 @@ void ParticleRenderer::ring(const game::ParticleInstance &in, const std::array<f
 // particles in order, built in screen space. Each point is projected (depth at least 2); each
 // segment's offset is perpendicular on screen to the sum of its own and the previous segment's
 // screen direction, size (of its first particle) x width (+0x6c) / the depth of its second; a
-// joint takes the average of its two segments' vertices. A segment from a particle to the next
-// is left out where the renderer breaks streams (+0x80): at a particle without flag 2 (a
-// lightning bolt's last point), or, with +0x84, where the two are more than +0x84 ms of age
-// apart. Texture modes 0-2 draw each segment as its own quad (the geometry is the same).
+// joint takes the average of its two segments' vertices. Test continuity first so we never
+// average a joint across a break. Texture modes 0-2 draw separate quads with the same geometry.
 void ParticleRenderer::stream(const game::World &world, const game::ParticleInstance &in, const float *view,
                               std::map<std::pair<GLuint, bool>, Batch> &batches) {
 	const de::ParticleRendererDef &d = *in.def;
@@ -198,13 +196,7 @@ void ParticleRenderer::stream(const game::World &world, const game::ParticleInst
 	const size_t n = ps.size();
 	auto pos = [&](size_t i) { return local ? at.apply(ps[i].pos) : ps[i].pos; };
 	auto connected = [&](size_t i) {
-		if (i + 1 >= n) return false;
-		if (!d.stream_breaks) return true;
-		if (d.stream_max_gap != 0) {
-			float life = ps[i].inv_life != 0 ? 1 / ps[i].inv_life : 0;
-			return (ps[i].age - ps[i + 1].age) * life <= d.stream_max_gap;
-		}
-		return (ps[i].flags & 2) != 0;
+		return i + 1 < n && d.connects_stream(ps[i].flags, ps[i].age, ps[i + 1].age, ps[i].inv_life);
 	};
 	auto colour = [&](const game::Particle &p) {
 		std::array<float, 4> c = base;

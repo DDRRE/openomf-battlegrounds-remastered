@@ -142,11 +142,10 @@ struct ParticleRendererDef {
 	// degrees about X / Y, 3 facing the camera), U repeats (+0x80), and curves over the particle's age
 	// (x size) for the inner and outer edges' heights (+0x84 / +0x98) and radii (+0xac / +0xc0).
 	// StreamParticleRenderer v1 (DE_CStreamParticleRenderer 0x40017050): a ribbon through the
-	// particles in order. `color` (+0x58), colour mode (+0x70: 0/3 constant, 1 x age, 2 x 1 - age,
-	// 4 the value at age, 5 x the intensity channel), texture mode (+0x74: 0 whole image per
+	// particles in order. `color` (+0x58), colour mode (+0x74: 0/3 constant, 1 x age, 2 x 1 - age,
+	// 4 the value at age, 5 x the intensity channel), texture mode (+0x70: 0 whole image per
 	// segment, 2 a 4x4 frame by serial, 4 along the stream: v = age x +0x78 + +0x7c), width
-	// (+0x6c, x the particle's size), +0x80 breaks the ribbon at particles without flag 2 (or,
-	// with +0x84, where consecutive particles are more than +0x84 ms apart).
+	// (+0x6c, x the particle's size), continuous (+0x80) and maximum gap in ms (+0x84).
 	// FourFaceTriangle v1 (DE_CFourFaceTriangleParticleRenderer 0x40014320): per particle a
 	// triangle (+0x6c, +0x78, +0x84, each corner plus up to +0x90..+0xb0, x size) drawn as three
 	// faces round a centre vertex at the particle (the colour at its age; the corners fade to
@@ -161,7 +160,18 @@ struct ParticleRendererDef {
 	// x age, 2 x (1 - age), 4 the value at age premultiplied, 5 x alpha x intensity), +0x6c width.
 	int32_t stream_texture_mode = 0, stream_color_mode = 0;
 	float stream_width = 1, stream_uv_scale = 1, stream_uv_scroll = 0, stream_max_gap = 0;
-	bool stream_breaks = false;
+	bool stream_continuous = false;
+
+	// Particles 2.123 RVA 0x17ea3, 2.151/2.172 RVA 0x17eb8. A continuous stream can
+	// connect unmarked points. Otherwise the older point needs flag 2. Both paths
+	// honour a nonzero time limit, measured with the older point's lifetime.
+	bool connects_stream(uint32_t flags, float age, float next_age, float inv_life) const {
+		if (!stream_continuous && !(flags & 2)) return false;
+		if (stream_max_gap == 0) return true;
+		const float life = inv_life != 0 ? 1 / inv_life : 0;
+		return (age - next_age) * life <= stream_max_gap;
+	}
+
 	ColorValue inner_color, outer_color;
 	// +0xd4 plane mode (0..3), +0xd8 UVs frozen; +0xe0 and +0xdc are never read by Process.
 	int32_t ring_e0 = 0, ring_dc = 0, ring_plane = 0, ring_freeze_uv = 0;

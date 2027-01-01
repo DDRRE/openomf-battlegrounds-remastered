@@ -10,6 +10,7 @@
 #include <string>
 
 #include "de/avi.h"
+#include "de/particles.h"
 #include "de/platform.h"
 #include "de/contents.h"
 #include "de/image.h"
@@ -406,11 +407,34 @@ static void test_profile_directory() {
 	set_profile(was_set ? original.c_str() : nullptr);
 }
 
+static void test_stream_connections() {
+	de::ParticleRendererDef d;
+	constexpr float inv_life = 1.0f / 64;
+	// A segmented stream must stop at the last unmarked point of each bolt.
+	CHECK(!d.connects_stream(4, .5f, .25f, inv_life));
+	CHECK(d.connects_stream(6, .5f, .25f, inv_life));
+	d.stream_max_gap = 16;
+	CHECK(!d.connects_stream(4, .5f, .25f, inv_life));
+	CHECK(d.connects_stream(6, .5f, .25f, inv_life));
+	CHECK(!d.connects_stream(6, .75f, .25f, inv_life));
+
+	// Pyros FireStream has live points without flag 2. Equality still connects.
+	d.stream_continuous = true;
+	CHECK(d.connects_stream(4, .5f, .25f, inv_life));
+	CHECK(!d.connects_stream(4, .75f, .25f, inv_life));
+	CHECK(!d.connects_stream(6, .75f, .25f, inv_life));
+	CHECK(d.connects_stream(4, .75f, .25f, 0));
+	d.stream_max_gap = 0;
+	CHECK(d.connects_stream(4, .75f, .25f, inv_life));
+	CHECK(d.connects_stream(6, .75f, .25f, inv_life));
+}
+
 int main(int argc, char **argv) {
 	de::init_platform();
 	test_squeezed();
 	test_md5();
 	test_profile_directory();
+	test_stream_connections();
 	if (argc > 1) {
 		try {
 			test_creature(argv[1]);
