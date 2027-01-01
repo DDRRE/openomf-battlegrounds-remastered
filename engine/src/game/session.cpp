@@ -72,6 +72,23 @@ std::vector<de::ObjectRef> passive_references(const de::World &data, const de::O
 	return out;
 }
 
+de::ObjectRef paint_model(const de::World &data, const de::ObjectRef &paint_description) {
+	if (!paint_description) return {};
+	const auto references = passive_references(data, paint_description);
+	if (references.empty() || references.front().info().class_path != "FighterModel") return {};
+	return references.front();
+}
+
+de::ObjectRef find_paint_model(const de::World &data, const de::ObjectRef &fighter_description, const std::string &name) {
+	for (const auto &paint : fighter_models(data, fighter_description)) {
+		if (paint.info().name == name) {
+			if (auto model = paint_model(data, paint)) return model;
+		}
+	}
+	return {};
+}
+
+
 namespace {
 
 // ClassExecutor (Core 0x701434b0): contents [name][entry state name]; references: its class.

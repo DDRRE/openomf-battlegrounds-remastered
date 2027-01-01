@@ -472,8 +472,8 @@ int main(int argc, char **argv) {
 			sel->on_complete = [&world, ui](game::ui::AppManager &, game::ui::DescriptionSelector &s) {
 				if (!s.chosen) return;
 				// ChosenModelCaller (OMF 0x35056500): the model description's model (its +0xa8 GUID).
-				auto res = s.chosen_model ? game::passive_references(world.data(), s.chosen_model) : std::vector<de::ObjectRef>{};
-				if (!res.empty()) game::complete_ui(world, ui, s.chosen.info().guid, &res[0].info().guid);
+				if (const auto model = game::paint_model(world.data(), s.chosen_model))
+					game::complete_ui(world, ui, s.chosen.info().guid, &model.info().guid);
 				else game::complete_ui(world, ui, s.chosen.info().guid);
 			};
 			if (!u.activate_hooks.empty()) sel->on_begin = [&world, ui](game::ui::AppManager &) { game::ui_manager_began(world, ui); };
@@ -483,13 +483,9 @@ int main(int argc, char **argv) {
 					printf("UI \"%s\": chose %s\n", u.description.c_str(), d.info().name.c_str());
 					if (d.info().class_path == "Description\\Pilot") app.last_pilot = d;
 					if (!chosen_paint.empty() && d.info().class_path == "Description\\Creature\\Fighter") {
-						// Follow the same resource choice as the interactive model picker.
-						for (const auto &paint : game::fighter_models(world.data(), d)) {
-							if (paint.info().name != chosen_paint) continue;
-							auto models = game::passive_references(world.data(), paint);
-							if (models.empty() || models[0].info().class_path != "FighterModel") continue;
-							printf("Selected model %s for %s\n", models[0].info().name.c_str(), d.info().name.c_str());
-							game::complete_ui(world, ui, d.info().guid, &models[0].info().guid);
+						if (const auto model = game::find_paint_model(world.data(), d, chosen_paint)) {
+							printf("Selected model %s for %s\n", model.info().name.c_str(), d.info().name.c_str());
+							game::complete_ui(world, ui, d.info().guid, &model.info().guid);
 							return;
 						}
 						fprintf(stderr, "%s has no paint job %s, using its default\n", d.info().name.c_str(), chosen_paint.c_str());

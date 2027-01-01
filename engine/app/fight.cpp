@@ -290,17 +290,14 @@ int main(int argc, char **argv) {
 				// A robot's description may live in another file (Force's is in ForceModel1).
 				de::ObjectRef fd = find(picks[i].first, "Description\\Creature\\Fighter", picks[i].first);
 				if (!fd) fd = world.data().find("Description\\Creature\\Fighter", picks[i].first);
+				// Selecting the creature resets the slot's model choice. Apply paint after it.
 				pick(i, "SessionSlotSelectCreature", fd);
-				// Choose Creature passes the actual FighterModel GUID to the slot picker.
 				if (i == 0 && !model_name.empty() && fd) {
 					bool found = false;
-					for (auto &m : game::fighter_models(world.data(), fd)) {
-						if (m.info().name != model_name || found) continue;
-						auto models = game::passive_references(world.data(), m);
-						if (models.empty() || models[0].info().class_path != "FighterModel") continue;
+					if (const auto model = game::find_paint_model(world.data(), fd, model_name)) {
 						std::function<bool(game::GameObject *)> set = [&](game::GameObject *o) {
 							uint32_t g = world.make_instance("CObject::CGUID", 1);
-							memcpy(world.memory().ptr(g, 16), models[0].info().guid.bytes, 16);
+							memcpy(world.memory().ptr(g, 16), model.info().guid.bytes, 16);
 							std::vector<uint8_t> args(4);
 							memcpy(args.data(), &g, 4);
 							if (o->brain && o->brain->call(world, "SetCreatureModelDescriptionGUID(class CGUID)", args)) return true;

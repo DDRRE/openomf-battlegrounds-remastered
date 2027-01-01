@@ -191,6 +191,10 @@ void remote_ui_activated(World &w, SessionState &s, GameObject *ui, SessionClien
 // DE_CTransferAgent::CPassiveReference: every passive reference's object in an object's contents,
 // in order (a description's first is its resource).
 std::vector<de::ObjectRef> passive_references(const de::World &data, const de::ObjectRef &r);
+// Resolve the first passive resource on a paint description.
+de::ObjectRef paint_model(const de::World &data, const de::ObjectRef &paint_description);
+// An empty result keeps the selected fighter's default paint.
+de::ObjectRef find_paint_model(const de::World &data, const de::ObjectRef &fighter_description, const std::string &name);
 // Send a generic event built by `fill` (an event block) to an object (and, for the session, its
 // slots): what CEvent::SendToNow does.
 uint32_t new_event(World &w, const std::string &handle);
