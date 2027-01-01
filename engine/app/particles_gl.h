@@ -40,6 +40,7 @@ private:
 	void ring(const game::ParticleInstance &in, const std::array<float, 3> &right, const std::array<float, 3> &up, const float *view, float focal_px,
 	          std::map<std::pair<GLuint, bool>, Batch> &batches);
 	void stream(const game::World &world, const game::ParticleInstance &in, const float *view,
+	            const std::array<float, 3> &eye, bool glow_layer,
 	            std::map<std::pair<GLuint, bool>, Batch> &batches);
 	void triangles(const game::World &world, const game::ParticleInstance &in, const float *view, const std::array<float, 3> &cam,
 	               std::map<std::pair<GLuint, bool>, Batch> &batches);

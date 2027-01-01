@@ -402,7 +402,7 @@ ParticleRendererDef read_particle_renderer(const World &w, const ObjectRef &r) {
 				p.stream_color_mode = c.i32();
 				p.stream_width = c.f32();
 				p.stream_uv_scale = c.f32();
-				p.stream_breaks = c.boolean();
+				p.stream_continuous = c.boolean();
 				p.stream_uv_scroll = c.f32();
 				p.stream_max_gap = c.f32();
 			}

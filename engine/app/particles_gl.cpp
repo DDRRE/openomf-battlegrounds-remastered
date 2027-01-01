@@ -176,11 +176,10 @@ void ParticleRenderer::ring(const game::ParticleInstance &in, const std::array<f
 // particles in order, built in screen space. Each point is projected (depth at least 2); each
 // segment's offset is perpendicular on screen to the sum of its own and the previous segment's
 // screen direction, size (of its first particle) x width (+0x6c) / the depth of its second; a
-// joint takes the average of its two segments' vertices. A segment from a particle to the next
-// is left out where the renderer breaks streams (+0x80): at a particle without flag 2 (a
-// lightning bolt's last point), or, with +0x84, where the two are more than +0x84 ms of age
-// apart. Texture modes 0-2 draw each segment as its own quad (the geometry is the same).
+// joint takes the average of its two segments' vertices. Test continuity first so we never
+// average a joint across a break. Texture modes 0-2 draw separate quads with the same geometry.
 void ParticleRenderer::stream(const game::World &world, const game::ParticleInstance &in, const float *view,
+                              const std::array<float, 3> &eye, bool glow_layer,
                               std::map<std::pair<GLuint, bool>, Batch> &batches) {
 	const de::ParticleRendererDef &d = *in.def;
 	de::Transform at = in.actor->world();
@@ -198,13 +197,7 @@ void ParticleRenderer::stream(const game::World &world, const game::ParticleInst
 	const size_t n = ps.size();
 	auto pos = [&](size_t i) { return local ? at.apply(ps[i].pos) : ps[i].pos; };
 	auto connected = [&](size_t i) {
-		if (i + 1 >= n) return false;
-		if (!d.stream_breaks) return true;
-		if (d.stream_max_gap != 0) {
-			float life = ps[i].inv_life != 0 ? 1 / ps[i].inv_life : 0;
-			return (ps[i].age - ps[i + 1].age) * life <= d.stream_max_gap;
-		}
-		return (ps[i].flags & 2) != 0;
+		return i + 1 < n && d.connects_stream(ps[i].flags, ps[i].age, ps[i + 1].age, ps[i].inv_life);
 	};
 	auto colour = [&](const game::Particle &p) {
 		std::array<float, 4> c = base;
@@ -220,6 +213,12 @@ void ParticleRenderer::stream(const game::World &world, const game::ParticleInst
 		default: break;  // 0 and 3: constant
 		}
 		if (additive) c = {c[0] * c[3], c[1] * c[3], c[2] * c[3], 1};
+		if (glow_layer) {
+			// Match billboards. A ribbon can span depths, so attenuate each point.
+			const Vec at_world = local ? at.apply(p.pos) : p.pos;
+			const float k = std::fmin(d.glow_factor * 0.25f, 1.0f) * std::exp(-0.0007f * len(sub(at_world, eye)));
+			for (int j = 0; j < 3; ++j) c[size_t(j)] *= k;
+		}
 		return c;
 	};
 	size_t i = 0;
@@ -493,8 +492,7 @@ void ParticleRenderer::draw(const game::World &world, const float *vp, const flo
 			continue;
 		}
 		if (d.kind == "StreamParticleRenderer") {
-			if (glow_layer) continue;
-			stream(world, in, view, batches);
+			stream(world, in, view, cam, glow_layer, batches);
 			continue;
 		}
 		if (d.kind == "FourFaceTriangle") {
