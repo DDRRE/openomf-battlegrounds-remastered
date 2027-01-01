@@ -74,6 +74,10 @@ We’re preparing separate fixes for the Pyros launch, music handoffs, the mouse
 
 To [report a difference](CONTRIBUTING.md), include your build, speed, pilot, robot and arena. If you can, record both versions and tell us exactly when you **let go** of a direction. That detail can turn a heavy punch into a light one.
 
+## Proudly developed by AI
+
+**This remaster is fully developed by AI using frontier models, with human care and supervision.** The agents trace the engine, write the code and run the tests. I set the direction and play the builds. A test could tell me Pyros had left the ground. I could tell you that little hop was wrong.
+
 Thanks to the **kadima-tech** maintainers and contributors for getting these robots moving again. Diversions Entertainment made *One Must Fall: Battlegrounds* in 2003. This independent fan project requires a copy of that game. The rights holders retain ownership of all game assets.
 
 [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Sharpening license](engine/OPTICS-NOTICES.txt) · [Upstream README](UPSTREAM.md)
