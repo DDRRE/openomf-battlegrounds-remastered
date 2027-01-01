@@ -25,6 +25,12 @@
 
 namespace de {
 
+// Data, Data/ and Data/. should all find the same sibling Engine directory.
+// Keep the lookup lexical so a symlink to Data still uses its local companion.
+inline std::filesystem::path engine_directory(const std::filesystem::path &data) {
+	return (data / ".." / "Engine").lexically_normal();
+}
+
 struct ObjectRef {
 	const ObjectsFile *file = nullptr;
 	uint32_t index = 0;

@@ -248,7 +248,7 @@ World::World(const std::filesystem::path &dir, const std::function<bool(const st
 	for (auto &[upper, p] : paths) add(p.stem().string(), read_file(p), true);
 	// The objects files built into the engine modules, named after their master object
 	// (COREMeshes, COREImages).
-	auto engine = dir.parent_path() / "Engine";
+	auto engine = engine_directory(dir);
 	if (std::filesystem::exists(engine / "Core.ModuleDLL")) {
 		for (auto &res : pe_deobjects_resources(read_file(engine / "Core.ModuleDLL"))) {
 			try {
