@@ -4,6 +4,7 @@
 #include <cstring>
 #include <filesystem>
 
+#include "game/session.h"
 #include "game/runtime.h"
 
 namespace {
@@ -139,6 +140,95 @@ void test_scene_lists(game::World &w) {
 	check(walked == 0, "scene lists: walk_affectors no longer meets it");
 }
 
+void test_remove_event_relays(game::World &w) {
+	vm::ScriptClass cls;
+	cls.code.classes.push_back({"CObject", 0});
+	cls.code.classes.push_back({"CActor", 0});
+	cls.code.classes.push_back({"CSession", 0});
+	cls.code.intrinsics.push_back({0, "RemoveEventRelays(class CClassExecutorInstance,Method(class CEvent))"});
+	cls.code.intrinsics.push_back({1, "RemoveEventRelays(class CClassExecutorInstance)"});
+	cls.code.intrinsics.push_back({2, "RemoveEventRelays(class CClassExecutorInstance)"});
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cls = &cls;
+	method.cm = &compiled;
+	game::Brain caller, carrier, other;
+	auto &mem = w.memory();
+	caller.inst.handle = mem.alloc(4);
+	carrier.inst.handle = mem.alloc(4);
+	other.inst.handle = mem.alloc(4);
+	vm::Executor exec(mem, w, caller.inst, 4096);
+	exec.start(method);
+	const uint32_t args = mem.alloc(12);
+	auto *target = w.create_child(nullptr, "Ball carrier", "Actor");
+	auto *separate = w.create_child(nullptr, "Other recipient", "Actor");
+	w.relays[target] = {{&carrier, 9}, {&caller, 9}, {&carrier, 10}, {&other, 9}};
+	w.relays[separate] = {{&carrier, 9}};
+	auto remove = [&](uint32_t overload, uint32_t executor) {
+		mem.set<uint32_t>(args, target->handle);
+		mem.set<uint32_t>(args + 4, executor);
+		mem.set<uint32_t>(args + 8, 9);
+		w.intrinsic(exec, overload, args);
+	};
+	remove(0, 0);
+	check(w.relays[target].size() == 4, "event relay removal skips a null executor");
+	remove(0, carrier.inst.handle);
+	check(w.relays[target] == decltype(w.relays)::mapped_type{{&caller, 9}, {&other, 9}},
+	      "object relay removal matches the passed executor regardless of method");
+	check(w.relays[separate].size() == 1, "event relay removal is local to the target");
+	// The synthetic VM executor has no registered World brain. Its relays
+	// use the same null caller key in AddEventRelay and the legacy removers.
+	w.relays[target].emplace_back(nullptr, 8);
+	remove(1, other.inst.handle);
+	check(w.relays[target].size() == 2, "actor relay removal keeps the legacy caller key");
+	w.relays[target].emplace_back(nullptr, 10);
+	remove(2, other.inst.handle);
+	check(w.relays[target].size() == 2, "session relay removal keeps the legacy caller key");
+	remove(0, caller.inst.handle);
+	remove(0, other.inst.handle);
+	check(!w.relays.contains(target), "the object overload releases the empty relay list");
+	w.destroy(separate);
+	w.destroy(target);
+}
+
+void test_session_actor_in_focus(game::World &w) {
+	vm::ScriptClass cls;
+	cls.code.classes.push_back({"CSession", 0});
+	cls.code.intrinsics.push_back({0, "class CActor ActorInFocus()"});
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cls = &cls;
+	method.cm = &compiled;
+	vm::Instance inst;
+	auto &mem = w.memory();
+	vm::Executor exec(mem, w, inst, 4096);
+	exec.start(method);
+	const uint32_t args = mem.alloc(4);
+	auto focus = [&](const game::GameObject *session) {
+		mem.set<uint32_t>(args, session ? session->handle : 0);
+		w.intrinsic(exec, 0, args);
+		return w.object(mem.get<uint32_t>(args));
+	};
+	auto session = std::make_shared<game::SessionState>();
+	session->obj = w.create_child(nullptr, "Match", "Session\\Standard");
+	w.sessions.push_back(session);
+	for (const char *name : {"Previous player", "Current player"}) {
+		auto slot = std::make_unique<game::SessionSlot>();
+		slot->creature = w.create_child(session->obj, name, "Actor");
+		session->slots.push_back(std::move(slot));
+	}
+	auto *earlier = session->slots[0]->creature;
+	auto *later = session->slots[1]->creature;
+	check(focus(session->obj) == nullptr, "actor in focus is empty when no creature is user controlled");
+	later->user_controlled = true;
+	check(focus(session->obj) == later, "actor in focus skips nonlocal creatures");
+	earlier->user_controlled = true;
+	check(focus(session->obj) == earlier, "actor in focus follows session slot order");
+	check(focus(nullptr) == nullptr, "a null receiver has no focus");
+	w.sessions.pop_back();
+	w.destroy(session->obj);
+}
+
 }  // namespace
 
 int main() {
@@ -149,6 +239,8 @@ int main() {
 		test_held_value(w);
 		test_instance_reuse(w);
 		test_scene_lists(w);
+		test_remove_event_relays(w);
+		test_session_actor_in_focus(w);
 	}
 	printf("%s (%d failures)\n", failures ? "FAIL" : "OK", failures);
 	return failures != 0;

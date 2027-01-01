@@ -1565,6 +1565,19 @@ void register_session_natives(World &w) {
 		set_renderer_camera(c.world, c.arg_object(0));
 	});
 	reg("CSession::class CActor Camera()", [S](const NativeContext &c) { c.ret_object(S(c) ? S(c)->camera : nullptr); });
+	// 2.172 Session 0x1100f940 walks this session's slots and returns
+	// the first creature whose IsUserControlled flag is set.
+	reg("CSession::class CActor ActorInFocus()", [](const NativeContext &c) {
+		if (const auto *s = session_of(c.world, c.self())) {
+			for (const auto &slot : s->slots) {
+				if (auto *actor = slot->creature; actor && actor->user_controlled) {
+					c.ret_object(actor);
+					return;
+				}
+			}
+		}
+		c.ret_object(nullptr);
+	});
 	for (const char *k : {"CStandardSession::class CStandardSessionModifier Master()", "CSession::class CSessionModifier Master()"}) {
 		reg(k, [S](const NativeContext &c) {
 			auto *s = S(c);
@@ -1624,16 +1637,29 @@ void register_session_natives(World &w) {
 			if (GameObject *o = c.self()) c.world.relays[o].push_back({c.world.brain_of(c.ex), c.arg<uint32_t>(1)});
 		});
 	}
-	// RemoveEventRelaysCaller (Core 2.123 0x200914a0 actor, 0x201fef30 session): the caller's relays go.
-	for (const char *k : {"CSession::RemoveEventRelays(class CClassExecutorInstance)", "CActor::RemoveEventRelays(class CClassExecutorInstance)"}) {
-		reg(k, [](const NativeContext &c) {
-			Brain *b = c.world.brain_of(c.ex);
-			if (GameObject *o = c.self()) {
-				auto &v = c.world.relays[o];
-				v.erase(std::remove_if(v.begin(), v.end(), [b](auto &r) { return r.first == b; }), v.end());
-			}
+	// The actor and session overloads use the same caller key as AddEventRelay
+	// (Core 2.123 0x200914a0 and 0x201fef30).
+	auto remove_relays = [](const NativeContext &c, auto match) {
+		auto it = c.world.relays.find(c.self());
+		if (it == c.world.relays.end()) return;
+		std::erase_if(it->second, [&](const auto &relay) { return match(relay.first); });
+		if (it->second.empty()) c.world.relays.erase(it);
+	};
+	for (const char *k : {"CSession::RemoveEventRelays(class CClassExecutorInstance)",
+	                      "CActor::RemoveEventRelays(class CClassExecutorInstance)"}) {
+		reg(k, [remove_relays](const NativeContext &c) {
+			const auto *caller = c.world.brain_of(c.ex);
+			remove_relays(c, [caller](const Brain *brain) { return brain == caller; });
 		});
 	}
+	// Core 2.172 0x200468c0: the CObject overload uses the supplied executor.
+	// Without one there is no relay to match. The method argument is unused.
+	reg("CObject::RemoveEventRelays(class CClassExecutorInstance,Method(class CEvent))",
+	    [remove_relays](const NativeContext &c) {
+		const uint32_t executor = c.arg<uint32_t>(0);
+		if (!executor) return;
+		remove_relays(c, [executor](const Brain *brain) { return brain && brain->inst.handle == executor; });
+	});
 
 	// --- Clients --------------------------------------------------------------------------------
 	auto client = [S](const NativeContext &c) -> SessionClient * {
