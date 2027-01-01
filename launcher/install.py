@@ -27,7 +27,7 @@ for _path in (_here / "python-packages", _here):
         sys.path.insert(0, str(_path))
 
 from iso9660 import extract_directory  # noqa: E402
-from patching import apply_patch, digest  # noqa: E402
+from patching import TARGET_VERSION, UPGRADE_SOURCE, apply_patch, digest  # noqa: E402
 
 WINDOWS = os.name == "nt"
 
@@ -228,6 +228,8 @@ def extract_setup(source: Path, work: Path, log) -> Path:
 
 
 def install(source: Path, home: Path, resources: Path, project: Path | None = None) -> None:
+    if source.is_dir() and home.resolve().is_relative_to(source.resolve()):
+        raise ValueError("Choose a game home outside the selected source.")
     home.mkdir(parents=True, exist_ok=True)
     with SetupLock(home / "install.lock"):
         if shutil.disk_usage(home).free < 3 * 1024**3:
@@ -243,32 +245,49 @@ def install(source: Path, home: Path, resources: Path, project: Path | None = No
             cleanup = dict(ignore_cleanup_errors=True) if WINDOWS else {}
             with tempfile.TemporaryDirectory(prefix=".install-", dir=home, **cleanup) as tmp:
                 work = Path(tmp)
-                emit("files", "active", "Reading your game disc…")
-                if source.is_dir():
-                    setup = disc_setup(source)
-                else:
-                    if not source.is_file() or source.suffix.lower() != ".iso":
-                        raise ValueError("Choose a Battlegrounds ISO image or insert the original game CD.")
-                    setup = disc_setup(extract_setup(source, work, log))
-                emit("files", "active", "Unpacking the original game files…")
-                unpacked = work / "unpacked"
-                command, folder = unshield_command(resources, work, unpacked, child_named(setup, "data1.cab"))
-                try:
-                    run(command, log, **(dict(cwd=folder) if folder else {}))
-                except subprocess.CalledProcessError:
-                    raise ValueError("The game disc could not be unpacked. Check the disc or ISO image and retry; "
-                                     "details are in the setup log.") from None
-                game = child_named(unpacked, "App_Executables")
                 manifest = json.loads((resources / "game-files.json").read_text(encoding="utf-8"))
-                match_manifest_case(game, manifest)
-                if not (game / "Data/OMFBGGUI.DEObjects").is_file():
-                    raise ValueError("This disc edition is not supported. Use the original English 2.090 CD.")
-                emit("files", "done", "Original game files extracted")
-                emit("patches", "active", "Checking your disc and the bundled update…")
+                target_version = manifest["version"]
+                upgrade = (target_version == TARGET_VERSION and source.is_dir()
+                           and (source / "Data").is_dir() and (source / "Engine").is_dir())
+                source_version = UPGRADE_SOURCE if upgrade else "2.090"
+                if upgrade:
+                    emit("files", "active", "Checking the existing 2.123 installation…")
+                    legacy = json.loads((resources / "game-files-2123.json").read_text(encoding="utf-8"))
+                    if legacy.get("version") != UPGRADE_SOURCE:
+                        raise ValueError("The 2.123 verification manifest is missing or invalid.")
+                    verify(source, legacy)
+                    game = work / "upgrade"
+                    # Work only on a copy. The installed tree stays available until
+                    # the complete replacement has passed the target manifest.
+                    shutil.copytree(source, game, symlinks=True)
+                    emit("files", "done", "Existing game files copied")
+                else:
+                    emit("files", "active", "Reading your game disc…")
+                    if source.is_dir():
+                        setup = disc_setup(source)
+                    else:
+                        if not source.is_file() or source.suffix.lower() != ".iso":
+                            raise ValueError("Choose a Battlegrounds ISO image or insert the original game CD.")
+                        setup = disc_setup(extract_setup(source, work, log))
+                    emit("files", "active", "Unpacking the original game files…")
+                    unpacked = work / "unpacked"
+                    command, folder = unshield_command(resources, work, unpacked, child_named(setup, "data1.cab"))
+                    try:
+                        run(command, log, **(dict(cwd=folder) if folder else {}))
+                    except subprocess.CalledProcessError:
+                        raise ValueError("The game disc could not be unpacked. Check the disc or ISO image and retry; "
+                                         "details are in the setup log.") from None
+                    game = child_named(unpacked, "App_Executables")
+                    match_manifest_case(game, manifest)
+                    if not (game / "Data/OMFBGGUI.DEObjects").is_file():
+                        raise ValueError("This disc edition is not supported. Use the original English 2.090 CD.")
+                    emit("files", "done", "Original game files extracted")
+                emit("patches", "active", "Checking the bundled update…")
                 apply_patch(game, resources, lambda done, total: emit(
-                    "patches", "active", f"Applying bundled update · {done}/{total} files"))
-                log.write("Bundled cumulative update applied · 2.090 → 2.123\n")
-                emit("patches", "done", "Bundled update applied · 2.123")
+                    "patches", "active", f"Applying bundled update · {done}/{total} files"),
+                    source_version=source_version)
+                log.write(f"Bundled cumulative update applied · {source_version} → {target_version}\n")
+                emit("patches", "done", f"Bundled update applied · {target_version}")
                 emit("runtime", "active", "Verifying every game file…")
                 verify(game, manifest)
                 publish(game, home / "game")

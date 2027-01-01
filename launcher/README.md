@@ -36,11 +36,11 @@ You can also rebuild directly with `launcher/build-app.sh`.
    starts installation. ISO selection, drag and drop, and retries also require
    confirmation.
 3. The launcher extracts your disc and applies one bundled cumulative update
-   directly from 2.090 to 2.123. The 17.5 MiB update, private Python runtime and
+   directly from 2.090 to 2.172. The update, private Python runtime and
    hash-locked binary-delta decoder ship inside the app. Setup works completely
    offline: no mirrors, patch executables, CPU emulator or package downloads.
 4. All 76 original game data/module files are checked against the recorded
-   English 2.123 SHA-256 manifest. Only then is the completed installation
+   English 2.172 SHA-256 manifest. Only then is the completed installation
    published and the native engine started.
 
 On subsequent launches the app checks the actual files and starts the game
@@ -342,29 +342,36 @@ that distribution's glibc or newer. Releases are built on Ubuntu 22.04.
 
 ## Cumulative update provenance
 
-`patches/english-2090-2123.obgpatch` is versioned so CI packages the same update
-without downloading game patches. `cumulative-patch.json` pins its size and SHA-256.
-The archive contains 64 direct BSDIFF40 deltas and a manifest for all 76 original
-Data/Engine files: the other 12 are unchanged. Each source file is checked before
-any file is modified, and every final file is checked against `game-files.json`
-before the installation is published. The archive contains update differences,
-not a complete copy of the game; players still need their own English disc.
+The launcher uses separate checksum-pinned update recipes for the original English 2.090 disc
+and an existing stock 2.123 installation. Fresh setup targets 2.172. Upgrade verifies every
+source file against `game-files-2123.json`. Setup works on a private copy, verifies all 76
+target files and publishes the replacement only after verification. Other files in the
+installation and settings outside it are preserved. The graphical launcher offers an
+upgrade when it detects a verified 2.123 installation in its own game folder.
 
-Rebuild it from your local disc and byte-exact official final tree:
+The repository records both 2.172 update fingerprints. Generate the update bundles locally
+from your own verified English game trees and point the packaging scripts at that resource
+folder. The 2.123 bundle remains the reference for identifying the original 2.090 input.
 
 ```sh
-python3 re/scripts/build_cumulative_patch.py \
-  source/extracted/App_Executables source/patched/v2123 --jobs 2
-python3 launcher/patching.py launcher
+mkdir -p /tmp/openbg-2172-resources
+cp launcher/game-files.json launcher/game-files-2123.json /tmp/openbg-2172-resources/
+python3 re/scripts/build_cumulative_patch.py /path/to/v2090 /path/to/v2172 \
+  --resources /tmp/openbg-2172-resources
+python3 re/scripts/build_cumulative_patch.py /path/to/v2123 /path/to/v2172 \
+  --source-version 2.123 --resources /tmp/openbg-2172-resources
+export OPENBG_UPDATE_RESOURCES=/tmp/openbg-2172-resources
 ```
 
-The builder fixes ZIP metadata and JSON formatting for reproducible output, checks
-all final file hashes, and round-trips every delta. It requires the pinned
-`launcher/requirements.txt` dependency. No disc files or original updater executables
-are needed on CI. The historical tools in `re/scripts/rtpatch_chain.sh` and
-`rtpatch_emu.py` remain for auditing; original patch URLs/checksums are recorded in
-`re/scripts/official-patches.json`. The chain and its changes are documented in
-`PATCHES.md`.
+Use the pinned dependencies in `launcher/requirements.txt`. The packaging scripts verify both
+generated bundles against the repository's fingerprints before including them. Keep generated
+bundles and original game files local. [PATCHES.md](../PATCHES.md) describes the original retail
+update chain.
+
+For headless upgrade, give the install worker the existing installation as `--source`
+(the directory containing `Data` and `Engine`). Use the same `--home` as the current launcher
+installation to upgrade in place. The live copy remains available until the new installation is
+ready.
 
 ## Windows 10 and 11
 

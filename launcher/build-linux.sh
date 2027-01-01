@@ -34,7 +34,7 @@ rm -f "$state"
 cp "$repo/LICENSE" "$resources/licenses/openomf-battlegrounds.txt"
 cp "$repo/THIRD_PARTY_NOTICES.md" "$resources/licenses/THIRD_PARTY_NOTICES.md"
 
-python3 "$here/patching.py" "$here"
+python3 "$here/patching.py" "$here" --payloads "${OPENBG_UPDATE_RESOURCES:-$here}"
 
 if [ "${1:-}" != "--ui-only" ]; then
     runtime="$build/runtime-linux"
@@ -98,10 +98,9 @@ cc -std=gnu11 -O2 -Wall -Wextra $gtk_flags "$here/linux-launcher.c" -o "$app/Bat
 cc -std=gnu11 -Os -Wall "$here/worker.c" -o "$resources/bin/worker"
 strip "$app/Battlegrounds" "$resources/bin/worker"
 cp "$here/bootstrap.sh" "$here/install.py" "$here/patching.py" "$here/iso9660.py" "$here/readiness.py" \
-   "$here/requirements.txt" "$here/cumulative-patch.json" "$here/game-files.json" "$resources/"
-mkdir -p "$resources/patches"
-cp "$here/patches/english-2090-2123.obgpatch" "$resources/patches/"
-"$resources/python/bin/python3" -I -B "$resources/patching.py" "$resources"
+   "$here/requirements.txt" "$resources/"
+"$resources/python/bin/python3" -I -B "$here/patching.py" "$here" --copy-to "$resources" \
+    --payloads "${OPENBG_UPDATE_RESOURCES:-$here}"
 cp "$here/assets/robot-blueprint.png" "$resources/assets/"
 printf '%s (%s)\n' "$version" "$build_number" > "$resources/VERSION"
 if [ "${1:-}" != "--ui-only" ]; then

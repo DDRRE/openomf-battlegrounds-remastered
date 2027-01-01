@@ -657,7 +657,7 @@ void Window::paint_sidebar(gp::Graphics &g, float H) {
 	}
 	g.ResetClip();
 	text(g, L"ARENA SYSTEMS", fonts_.mono9.get(), muted, gp::RectF(x, arena_y, inner, px(12)));
-	text(g, L"2.123", fonts_.mono9.get(), amber, gp::RectF(x, arena_y, inner, px(12)), gp::StringAlignmentFar);
+	text(g, L"2.172", fonts_.mono9.get(), amber, gp::RectF(x, arena_y, inner, px(12)), gp::StringAlignmentFar);
 	text(g, L"COMBAT CHASSIS / STANDBY", fonts_.mono8.get(), alpha(muted, 0.7), gp::RectF(x, combat_y, inner, px(11)));
 	gp::RectF stripe(x, stripe_y, inner, px(10));
 	g.SetClip(stripe);
@@ -677,7 +677,7 @@ void Window::paint_stages(gp::Graphics &g) {
 	g.DrawRectangle(&border, r.X, r.Y, r.Width, r.Height);
 	float x = r.X + px(16), w = r.Width - px(32), y = r.Y + px(16);
 	text(g, L"GAME SETUP", fonts_.mono9.get(), muted, gp::RectF(x, y, px(200), px(12)));
-	text(g, L"2.123", fonts_.mono9.get(), amber, gp::RectF(x, y, w, px(12)), gp::StringAlignmentFar);
+	text(g, L"2.172", fonts_.mono9.get(), amber, gp::RectF(x, y, w, px(12)), gp::StringAlignmentFar);
 	text(g, L"TARGET VERSION", fonts_.mono9.get(), muted, gp::RectF(x, y, w - px(40), px(12)), gp::StringAlignmentFar);
 	y += px(12) + px(14);
 	gp::SolidBrush rule(alpha(ivory, 0.1));
@@ -1047,7 +1047,10 @@ void Window::confirm_install() {
 	std::wstring content = L"Setup will install " + name +
 	                       L" using the bundled update and tools. It works offline and needs at least 3 GB of free space in " +
 	                       model_.where.home.wstring() + L".";
-	if (task_dialog(hwnd_, L"Set up Battlegrounds?", content, {{100, L"Start setup"}}, 100, true) == 100) model_.confirm_install();
+	const bool upgrade = *model_.pending_source == model_.where.home / L"game";
+	if (upgrade) content = L"Upgrade the verified 2.123 installation to 2.172. Setup verifies the complete replacement before publishing it. You need 3 GB of free space.";
+	if (task_dialog(hwnd_, upgrade ? L"Upgrade Battlegrounds?" : L"Set up Battlegrounds?", content,
+	                {{100, upgrade ? L"Start upgrade" : L"Start setup"}}, 100, true) == 100) model_.confirm_install();
 	else model_.cancel_pending();
 }
 

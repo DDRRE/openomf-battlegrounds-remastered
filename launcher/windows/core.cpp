@@ -785,7 +785,7 @@ size_t LauncherModel::active_mods() {
 LauncherModel::LauncherModel(Locations w, bool p) : where(std::move(w)), preview(p) {
 	stages = {
 	    {L"Game files", L"From your original CD or ISO"},
-	    {L"Bundled update", L"Updated offline to version 2.123"},
+	    {L"Bundled update", L"Updated offline to version 2.172"},
 	    {L"Local setup", L"Everything installed in your game folder"},
 	};
 }
@@ -812,7 +812,7 @@ void LauncherModel::start() {
 	std::thread([this, post = post, resources = where.resources, home = where.home, project = where.project] {
 		auto manifest = load_manifest(resources / L"game-files.json");
 		std::vector<fs::path> candidates{home / L"game"};
-		if (project) candidates.push_back(*project / L"source" / L"patched" / L"v2123");
+		if (project) candidates.push_back(*project / L"source" / L"patched" / L"v2172");
 		std::optional<fs::path> installed;
 		if (manifest)
 			for (auto &c : candidates)
@@ -822,7 +822,13 @@ void LauncherModel::start() {
 				}
 		bool engine = fs::exists(resources / L"bin" / L"openbg.exe");
 		bool has_manifest = manifest.has_value();
-		post([this, installed, engine, has_manifest] {
+		std::optional<fs::path> upgrade;
+		if (!installed && engine && has_manifest) {
+			auto legacy = load_manifest(resources / L"game-files-2123.json");
+			if (legacy && verify(home / L"game", *legacy, home / L"verified-files-2123.json"))
+				upgrade = home / L"game";
+		}
+		post([this, installed, engine, has_manifest, upgrade] {
 			if (installed && engine) {
 				ready_game = installed;
 				ready = true;
@@ -835,6 +841,7 @@ void LauncherModel::start() {
 			} else {
 				needs_window();
 				if (!has_manifest) error = L"The app is incomplete. Rebuild or download a complete copy.";
+				if (upgrade && !configuring && !pending_source) pending_source = upgrade;
 				changed();
 			}
 		});

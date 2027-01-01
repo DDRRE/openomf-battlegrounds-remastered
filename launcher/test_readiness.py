@@ -80,6 +80,22 @@ class ReadinessTests(unittest.TestCase):
         result = subprocess.run(command + [str(self.root / "project")], capture_output=True, text=True)
         self.assertEqual((result.returncode, result.stdout.strip()), (0, str(legacy)))
 
+    def test_upgrade_offer_targets_verified_2123_only(self):
+        resources, home = self.root / "resources", self.root / "home"
+        resources.mkdir()
+        (resources / "game-files-2123.json").write_text(json.dumps(self.manifest))
+        new = dict(version="2.172", files=[dict(path="game-file", size=8,
+                                                  sha256=hashlib.sha256(b"new data").hexdigest())])
+        (resources / "game-files.json").write_text(json.dumps(new))
+        (home / "game").mkdir(parents=True)
+        live = home / "game/game-file"
+        live.write_bytes(GOOD)
+        self.assertIsNone(readiness.ready_game(resources, home, None))
+        self.assertEqual(readiness.upgrade_source(resources, home), home / "game")
+        live.write_bytes(b"new data")
+        self.assertEqual(readiness.ready_game(resources, home, None), home / "game")
+        self.assertIsNone(readiness.upgrade_source(resources, home))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -84,15 +84,31 @@ def ready_game(resources: Path, home: Path, project: Path | None) -> Path | None
         manifest = json.loads((resources / "game-files.json").read_text())
     except (OSError, ValueError):
         return None
-    candidates = [home / "game"] + ([project / "source/patched/v2123"] if project else [])
+    version = manifest.get("version")
+    if version not in ("2.123", "2.172"):
+        return None
+    candidates = [home / "game"] + ([project / "source" / "patched" / ("v" + version.replace(".", ""))] if project else [])
     return next((c for c in candidates if verify(c, manifest, home / "verified-files.json")), None)
 
 
+def upgrade_source(resources: Path, home: Path) -> Path | None:
+    try:
+        legacy = json.loads((resources / "game-files-2123.json").read_text())
+    except (OSError, ValueError):
+        return None
+    game = home / "game"
+    return game if legacy.get("version") == "2.123" and verify(game, legacy, home / "verified-files-2123.json") else None
+
+
 if __name__ == "__main__":
-    # The Linux launcher asks at startup: prints the ready game folder, or exits 1.
-    if len(sys.argv) not in (3, 4):
-        sys.exit("usage: readiness.py RESOURCES HOME [PROJECT]")
-    found = ready_game(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]) if len(sys.argv) == 4 else None)
+    args = sys.argv[1:]
+    upgrade = bool(args and args[0] == "--upgrade")
+    if upgrade:
+        args = args[1:]
+    if len(args) not in (2, 3):
+        sys.exit("usage: readiness.py [--upgrade] RESOURCES HOME [PROJECT]")
+    resources, home = map(Path, args[:2])
+    found = upgrade_source(resources, home) if upgrade else ready_game(resources, home, Path(args[2]) if len(args) == 3 else None)
     if found is None:
         sys.exit(1)
     print(found)

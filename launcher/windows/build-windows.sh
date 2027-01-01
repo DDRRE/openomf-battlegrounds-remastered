@@ -32,7 +32,7 @@ state="$repo/dist/.launcher-build-state-windows"
 build_state=$("$python" "$launcher/build_state.py")
 mkdir -p "$repo/dist" "$build/tools"
 rm -f "$state"
-"$python" "$launcher/patching.py" "$launcher"
+"$python" "$launcher/patching.py" "$launcher" --payloads "${OPENBG_UPDATE_RESOURCES:-$launcher}"
 
 cmake_args=(-S "$launcher/cmake" -B "$build/runtime" -G Ninja -DCMAKE_BUILD_TYPE=Release
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DOPENBG_VERSION="$version" -DOPENBG_BUILD_NUMBER="$build_number")
@@ -74,9 +74,9 @@ cp "$(source_dir MONOCYPHER monocypher)/LICENCE.md" "$resources/licenses/Monocyp
 bash "$here/bundle-python.sh" "$resources" "$build/tools"
 
 cp "$launcher/install.py" "$launcher/patching.py" "$launcher/iso9660.py" "$launcher/requirements.txt" \
-    "$launcher/cumulative-patch.json" "$launcher/game-files.json" "$resources/"
-cp "$launcher/patches/english-2090-2123.obgpatch" "$resources/patches/"
-"$python" -I -B "$resources/patching.py" "$resources"
+    "$resources/"
+"$python" -I -B "$launcher/patching.py" "$launcher" --copy-to "$resources" \
+    --payloads "${OPENBG_UPDATE_RESOURCES:-$launcher}"
 cp "$launcher/assets/robot-blueprint.png" "$resources/assets/"
 printf '%s\n' "$build_state" > "$state"
 printf '\nBuilt %s\n' "$app"

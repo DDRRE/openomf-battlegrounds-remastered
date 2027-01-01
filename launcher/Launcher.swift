@@ -108,7 +108,7 @@ struct Stage {
 @MainActor final class LauncherModel: ObservableObject {
     @Published var stages = [
         Stage(title: "Game files", detail: "From your original CD or ISO", symbol: "doc.on.doc"),
-        Stage(title: "Bundled update", detail: "Updated offline to version 2.123", symbol: "wrench.and.screwdriver"),
+        Stage(title: "Bundled update", detail: "Updated offline to version 2.172", symbol: "wrench.and.screwdriver"),
         Stage(title: "Local setup", detail: "Everything installed in your game folder", symbol: "shippingbox")
     ]
     @Published var busy = false
@@ -168,12 +168,18 @@ struct Stage {
         DispatchQueue.global(qos: .userInitiated).async {
             let manifest = try? JSONDecoder().decode(GameManifest.self, from: Data(contentsOf: resources.appendingPathComponent("game-files.json")))
             var candidates = [home.appendingPathComponent("game")]
-            if let project { candidates.append(project.appendingPathComponent("source/patched/v2123")) }
+            if let project { candidates.append(project.appendingPathComponent("source/patched/v2172")) }
             let installed = manifest.flatMap { m in candidates.first {
                 Readiness.verify($0, manifest: m, cacheURL: home.appendingPathComponent("verified-files.json"))
             } }
+            let oldGame = home.appendingPathComponent("game", isDirectory: true)
+            let legacy = try? JSONDecoder().decode(GameManifest.self, from: Data(contentsOf: resources.appendingPathComponent("game-files-2123.json")))
+            let enginePresent = FileManager.default.isExecutableFile(atPath: resources.appendingPathComponent("bin/openbg").path)
+            let upgrade = enginePresent && manifest != nil && installed == nil && (legacy.map {
+                Readiness.verify(oldGame, manifest: $0, cacheURL: home.appendingPathComponent("verified-files-2123.json"))
+            } ?? false)
             DispatchQueue.main.async {
-                if let installed, FileManager.default.isExecutableFile(atPath: resources.appendingPathComponent("bin/openbg").path) {
+                if let installed, enginePresent {
                     self.readyGame = installed
                     self.ready = true
                     if self.configuring { self.onNeedsWindow?() } else { self.launch() }
@@ -181,6 +187,7 @@ struct Stage {
                     self.onNeedsWindow?()
                     if manifest == nil { self.error = "The app is incomplete. Rebuild or download a complete copy." }
                     self.watchDiscs()
+                    if upgrade && !self.configuring && self.pendingSource == nil { self.pendingSource = oldGame }
                 }
             }
         }
@@ -232,6 +239,10 @@ struct Stage {
             error = "Choose an ISO disc image, or insert your original Battlegrounds CD."; return
         }
         pendingSource = source
+    }
+
+    var pendingUpgrade: Bool {
+        pendingSource?.standardizedFileURL.path == home.appendingPathComponent("game").standardizedFileURL.path
     }
 
     func confirmInstall() {
@@ -501,14 +512,18 @@ struct LauncherView: View {
         .frame(minWidth: 1000, minHeight: 700)
         .sheet(isPresented: $model.showHelp) { helpPanel }
         .sheet(isPresented: $model.showSettings) { settingsPanel }
-        .alert("Set up Battlegrounds?", isPresented: Binding(
+        .alert(model.pendingUpgrade ? "Upgrade Battlegrounds?" : "Set up Battlegrounds?", isPresented: Binding(
             get: { model.pendingSource != nil },
             set: { if !$0 { model.pendingSource = nil } }
         )) {
             Button("Cancel", role: .cancel) { model.pendingSource = nil }
-            Button("Start setup") { model.confirmInstall() }
+            Button(model.pendingUpgrade ? "Start upgrade" : "Start setup") { model.confirmInstall() }
         } message: {
-            Text("Setup will install \(model.pendingSource?.lastPathComponent ?? "your game disc") using the bundled update and tools. It works offline and needs at least 3 GB of free space in \(model.home.path).")
+            if model.pendingUpgrade {
+                Text("Upgrade the verified 2.123 installation to 2.172. Setup verifies the complete replacement before publishing it. You need 3 GB of free space.")
+            } else {
+                Text("Setup will install \(model.pendingSource?.lastPathComponent ?? "your game disc") using the bundled update and tools. It works offline and needs at least 3 GB of free space in \(model.home.path).")
+            }
         }
     }
 
@@ -536,13 +551,13 @@ struct LauncherView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("ARENA SYSTEMS").foregroundStyle(muted)
                 Spacer()
-                Text("2.123").foregroundStyle(amber)
+                Text("2.172").foregroundStyle(amber)
             }.font(.system(size: 9, design: .monospaced)).tracking(1)
             Text("COMBAT CHASSIS / STANDBY").font(.system(size: 8, design: .monospaced)).tracking(1).foregroundStyle(muted.opacity(0.7)).padding(.top, 8)
             HazardStripe().padding(.top, 24).padding(.bottom, 22)
         }.padding(.horizontal, 25)
             .background(LinearGradient(colors: [Color(white: 0.10), Color(white: 0.055)], startPoint: .topLeading, endPoint: .bottomTrailing))
-            .accessibilityElement(children: .ignore).accessibilityLabel("One Must Fall: Battlegrounds. Open engine, version 2.123.")
+            .accessibilityElement(children: .ignore).accessibilityLabel("One Must Fall: Battlegrounds. Open engine, game data version 2.172.")
     }
 
     var header: some View {
@@ -605,7 +620,7 @@ struct LauncherView: View {
                 Text("GAME SETUP").tracking(2)
                 Spacer()
                 Text("TARGET VERSION").tracking(1.4)
-                Text("2.123").foregroundStyle(amber).fontWeight(.semibold)
+                Text("2.172").foregroundStyle(amber).fontWeight(.semibold)
             }.font(.system(size: 9, design: .monospaced)).foregroundStyle(muted).padding(.bottom, 14)
             ForEach(model.stages.indices, id: \.self) { index in
                 let stage = model.stages[index]

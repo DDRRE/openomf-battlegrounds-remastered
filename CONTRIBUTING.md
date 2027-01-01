@@ -11,7 +11,7 @@ and [PLACEHOLDERS.md](PLACEHOLDERS.md) for known problems and missing features.
 For a substantial change, open an issue first so maintainers can discuss the
 scope and approach. Small fixes can go straight to a pull request.
 
-The engine targets the original game's final official patch, **2.123**. Read
+The launcher targets stock **2.172**. We also test the **2.123** installation and upgrade path. Read
 [DEVELOPING.md](DEVELOPING.md) for the code layout, reverse-engineering notes
 and debugging tools. [README.md](README.md#building) covers building the engine;
 [launcher/README.md](launcher/README.md) covers the macOS, Windows and Linux apps and offline setup.

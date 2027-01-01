@@ -1,4 +1,4 @@
-"""Apply the bundled, hash-pinned English 2.090 -> 2.123 cumulative patch.
+"""Validate and apply a hash-pinned Battlegrounds update.
 
 Only the installer's private staging tree may be passed to apply_patch().
 No Windows updater, network service or intermediate game version is used.
@@ -9,10 +9,23 @@ from contextlib import contextmanager
 import hashlib
 import io
 import json
+import shutil
 from pathlib import Path, PurePosixPath
 import zipfile
 
 PATCH_NAME = "english-2090-2123.obgpatch"
+UPGRADE_SOURCE = "2.123"
+TARGET_VERSION = "2.172"
+
+
+def bundle_names(source: str, target: str) -> tuple[str, str]:
+    if (source, target) == ("2.090", "2.123"):
+        return "cumulative-patch.json", PATCH_NAME
+    if (source, target) == ("2.090", TARGET_VERSION):
+        return "cumulative-patch-2172.json", "english-2090-2172.obgpatch"
+    if (source, target) == (UPGRADE_SOURCE, TARGET_VERSION):
+        return "upgrade-patch-2172.json", "english-2123-2172.obgpatch"
+    raise ValueError(f"The bundled game update has an unsupported version: {source} → {target}.")
 
 
 def digest(path: Path) -> str:
@@ -28,21 +41,25 @@ def matches(data: bytes, item: dict, prefix: str = "") -> bool:
 
 
 @contextmanager
-def bundled_patch(resources: Path):
+def bundled_patch(resources: Path, source_version: str = "2.090", *, payloads: Path | None = None):
     """Validate the complete archive before accepting any disc files or deltas."""
-    expected = json.loads((resources / "cumulative-patch.json").read_text(encoding="utf-8"))
-    path = resources / "patches" / PATCH_NAME
+    target = json.loads((resources / "game-files.json").read_text(encoding="utf-8"))
+    descriptor, name = bundle_names(source_version, target["version"])
+    try:
+        expected = json.loads((resources / descriptor).read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise ValueError("The bundled game update is missing. Install a complete launcher build.") from exc
+    path = (payloads or resources) / "patches" / name
     if not path.is_file() or path.stat().st_size != expected["size"]:
         raise ValueError("The bundled game update is missing or incomplete. Reinstall the app.")
     payload = path.read_bytes()
     if not matches(payload, expected):
         raise ValueError("The bundled game update failed its integrity check. Reinstall the app.")
-    target = json.loads((resources / "game-files.json").read_text(encoding="utf-8"))
     with zipfile.ZipFile(io.BytesIO(payload)) as archive:
         if archive.getinfo("manifest.json").file_size > 512 * 1024:
             raise ValueError("The bundled game update manifest is too large.")
         manifest = json.loads(archive.read("manifest.json"))
-        if (manifest.get("format") != 1 or manifest.get("source_version") != "2.090"
+        if (manifest.get("format") != 1 or manifest.get("source_version") != source_version
                 or manifest.get("target_version") != target["version"]):
             raise ValueError("The bundled game update has an unsupported version.")
         items = manifest["files"]
@@ -80,15 +97,38 @@ def bundled_patch(resources: Path):
         yield archive, items
 
 
-def validate_bundle(resources: Path) -> None:
-    with bundled_patch(resources):
+def validate_bundle(resources: Path, source_version: str = "2.090", *, payloads: Path | None = None) -> None:
+    with bundled_patch(resources, source_version, payloads=payloads):
         pass
 
 
-def apply_patch(root: Path, resources: Path, progress=lambda _done, _total: None) -> None:
+def update_sources(target: str) -> tuple[str, ...]:
+    return ("2.090", UPGRADE_SOURCE) if target == TARGET_VERSION else ("2.090",)
+
+
+def stage_bundles(resources: Path, payloads: Path, destination: Path) -> None:
+    target_path = resources / "game-files.json"
+    target = json.loads(target_path.read_text(encoding="utf-8"))["version"]
+    (destination / "patches").mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(target_path, destination / target_path.name)
+    if target == TARGET_VERSION:
+        legacy = "game-files-2123.json"
+        shutil.copyfile(resources / legacy, destination / legacy)
+    for source in update_sources(target):
+        descriptor, name = bundle_names(source, target)
+        try:
+            shutil.copyfile(resources / descriptor, destination / descriptor)
+            shutil.copyfile(payloads / "patches" / name, destination / "patches" / name)
+        except FileNotFoundError as exc:
+            raise ValueError(f"Build the {source} → {target} update into OPENBG_UPDATE_RESOURCES before packaging.") from exc
+        validate_bundle(destination, source)
+
+
+def apply_patch(root: Path, resources: Path, progress=lambda _done, _total: None,
+                *, source_version: str = "2.090") -> None:
     import bsdiff4
 
-    with bundled_patch(resources) as (archive, items):
+    with bundled_patch(resources, source_version) as (archive, items):
         # Preflight every input before changing any file. Mixing disc editions
         # or patch levels must never produce a partially accepted installation.
         for item in items:
@@ -96,6 +136,8 @@ def apply_patch(root: Path, resources: Path, progress=lambda _done, _total: None
             if (not path.resolve().is_relative_to(root.resolve()) or path.is_symlink()
                     or not path.is_file() or path.stat().st_size != item["source_size"]
                     or digest(path) != item["source_sha256"]):
+                if source_version == UPGRADE_SOURCE:
+                    raise ValueError(f"Unsupported 2.123 installation file: {item['path']}. Repair it or use the original English CD.")
                 raise ValueError(f"Unsupported disc file: {item['path']}. Use the original English 2.090 CD.")
         for index, item in enumerate(items, 1):
             if "delta" in item:
@@ -116,5 +158,13 @@ if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Check a bundled cumulative patch and its target manifest")
     parser.add_argument("resources", type=Path)
-    validate_bundle(parser.parse_args().resources)
-    print("Bundled cumulative patch verified")
+    parser.add_argument("--copy-to", type=Path)
+    parser.add_argument("--payloads", type=Path)
+    args = parser.parse_args()
+    if args.copy_to:
+        stage_bundles(args.resources, args.payloads or args.resources, args.copy_to)
+    else:
+        target = json.loads((args.resources / "game-files.json").read_text(encoding="utf-8"))
+        for source in update_sources(target["version"]):
+            validate_bundle(args.resources, source, payloads=args.payloads)
+    print("Bundled game updates verified")

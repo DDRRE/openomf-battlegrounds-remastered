@@ -16,7 +16,7 @@ engine, so the game can be played on modern machines.
 > server anyone can run (see [Playing online](#playing-online)). Expect bugs and rough edges.
 > [PLACEHOLDERS.md](PLACEHOLDERS.md) lists everything that is still missing or approximated.
 
-The launcher installs **2.123**. The [stock archive checks](PATCHES.md) also cover **2.151** and **2.172**.
+The launcher installs **2.172** and can upgrade a verified **2.123** installation. See [stock build verification](PATCHES.md).
 
 ## Launcher (macOS and Windows)
 
@@ -41,7 +41,7 @@ run, choose your original English game CD/ISO; an inserted CD is detected
 automatically. Confirm **Start setup** before installation (3 GB free space
 required). The launcher extracts the game and applies its bundled cumulative
 update offline, then starts the game. The update and setup tools ship inside the
-app. Once a complete 2.123 installation is present, future launches skip setup.
+app. Once a complete 2.172 installation is present, future launches skip setup. An existing verified 2.123 installation can be upgraded without the disc.
 
 The macOS source build needs Xcode's command-line tools, CMake and Python 3. The resulting
 **`dist/Battlegrounds.app`** can be distributed without those build tools or

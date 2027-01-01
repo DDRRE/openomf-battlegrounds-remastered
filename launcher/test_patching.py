@@ -48,13 +48,14 @@ class CumulativePatchTests(unittest.TestCase):
 
     def write_bundle(self):
         (self.resources / "game-files.json").write_text(json.dumps(self.target))
-        archive = self.resources / "patches" / patching.PATCH_NAME
+        descriptor, name = patching.bundle_names(self.manifest["source_version"], self.target["version"])
+        archive = self.resources / "patches" / name
         archive.parent.mkdir(exist_ok=True)
         with zipfile.ZipFile(archive, "w") as z:
             for name, delta in self.deltas.items():
                 z.writestr(name, delta)
             z.writestr("manifest.json", json.dumps(self.manifest))
-        (self.resources / "cumulative-patch.json").write_text(json.dumps(metadata(archive.read_bytes())))
+        (self.resources / descriptor).write_text(json.dumps(metadata(archive.read_bytes())))
         return archive
 
     def test_direct_patch_preserves_unchanged_files_and_matches_final_manifest(self):
@@ -154,8 +155,63 @@ class CumulativePatchTests(unittest.TestCase):
         self.assertTrue((home / "verified-files.json").is_file())
         self.assertFalse(list(home.glob(".install-*")))
 
-    def test_versioned_real_bundle_matches_launcher_manifest(self):
-        patching.validate_bundle(Path(__file__).parent)
+    def prepare_upgrade(self):
+        self.target["version"] = "2.172"
+        self.manifest.update(source_version="2.123", target_version="2.172")
+        self.write_bundle()
+        legacy = dict(version="2.123", files=[dict(path=name, **metadata(data))
+                     for name, data in self.originals.items()])
+        (self.resources / "game-files-2123.json").write_text(json.dumps(legacy))
+        home = self.root / "user"
+        shutil.copytree(self.game, home / "game")
+        (home / "game" / "custom-profile").write_bytes(b"user data")
+        return home
+
+    def test_2172_upgrade_uses_existing_install_without_a_disc(self):
+        home = self.prepare_upgrade()
+        with patch("install.run", side_effect=AssertionError("unpacking a disc")), \
+             patch("socket.socket", side_effect=AssertionError("network access")):
+            install.install(home / "game", home, self.resources)
+        install.verify(home / "game", self.target)
+        self.assertEqual((home / "game" / "custom-profile").read_bytes(), b"user data")
+        self.assertTrue((home / "verified-files.json").is_file())
+
+    def test_cancelled_2172_upgrade_keeps_old_install_usable(self):
+        home = self.prepare_upgrade()
+        def cancel(stage, status, detail):
+            if stage == "patches" and detail.startswith("Applying bundled"):
+                raise KeyboardInterrupt
+        with patch("install.emit", side_effect=cancel):
+            with self.assertRaises(KeyboardInterrupt):
+                install.install(home / "game", home, self.resources)
+        legacy = json.loads((self.resources / "game-files-2123.json").read_text())
+        install.verify(home / "game", legacy)
+        self.assertEqual((home / "game" / "custom-profile").read_bytes(), b"user data")
+        self.assertFalse(list(home.glob(".install-*")))
+
+    def test_upgrade_rejects_setup_directory_inside_the_source(self):
+        home = self.prepare_upgrade()
+        with self.assertRaisesRegex(ValueError, "outside the selected source"):
+            install.install(home / "game", home / "game", self.resources)
+        legacy = json.loads((self.resources / "game-files-2123.json").read_text())
+        install.verify(home / "game", legacy)
+
+    def test_2172_fresh_and_upgrade_bundles_are_staged_and_checked(self):
+        self.target["version"] = "2.172"
+        self.manifest["target_version"] = "2.172"
+        self.write_bundle()
+        self.prepare_upgrade()
+        out = self.root / "package"
+        patching.stage_bundles(self.resources, self.resources, out)
+        patching.validate_bundle(out)
+        patching.validate_bundle(out, "2.123")
+
+    def test_existing_release_bundle_still_matches_its_manifest(self):
+        source = Path(__file__).parent
+        (self.resources / "game-files.json").write_bytes((source / "game-files-2123.json").read_bytes())
+        shutil.copyfile(source / "cumulative-patch.json", self.resources / "cumulative-patch.json")
+        shutil.copyfile(source / "patches" / patching.PATCH_NAME, self.resources / "patches" / patching.PATCH_NAME)
+        patching.validate_bundle(self.resources)
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ mkdir -p "$resources/licenses"
 cp "$repo/LICENSE" "$resources/licenses/openomf-battlegrounds.txt"
 cp "$repo/THIRD_PARTY_NOTICES.md" "$resources/licenses/THIRD_PARTY_NOTICES.md"
 
-python3 "$here/patching.py" "$here"
+python3 "$here/patching.py" "$here" --payloads "${OPENBG_UPDATE_RESOURCES:-$here}"
 
 if [ "${1:-}" != "--ui-only" ]; then
     cmake -S "$here/cmake" -B "$build/runtime" \
@@ -64,10 +64,9 @@ rm -f "$resources/bin/uv" "$resources/rtpatch_emu.py" "$resources/patches.json"
 xcrun swiftc -O -parse-as-library -target "$arch-apple-macosx13.0" \
     "$here/Launcher.swift" "$here/Readiness.swift" -o "$app/Contents/MacOS/Battlegrounds" -framework SwiftUI -framework AppKit
 xcrun clang -Os -mmacosx-version-min=13.0 "$here/worker.c" -o "$resources/bin/worker"
-cp "$here/bootstrap.sh" "$here/install.py" "$here/patching.py" "$here/iso9660.py" "$here/requirements.txt" "$here/cumulative-patch.json" "$here/game-files.json" "$resources/"
-mkdir -p "$resources/patches"
-cp "$here/patches/english-2090-2123.obgpatch" "$resources/patches/"
-"$resources/python/bin/python3" -I -B "$resources/patching.py" "$resources"
+cp "$here/bootstrap.sh" "$here/install.py" "$here/patching.py" "$here/iso9660.py" "$here/requirements.txt" "$resources/"
+"$resources/python/bin/python3" -I -B "$here/patching.py" "$here" --copy-to "$resources" \
+    --payloads "${OPENBG_UPDATE_RESOURCES:-$here}"
 cp "$here/assets/robot-blueprint.png" "$resources/assets/"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

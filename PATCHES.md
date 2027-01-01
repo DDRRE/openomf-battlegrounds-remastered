@@ -16,7 +16,7 @@ To check an existing later installation, run
 The reference hashes cover the output of the English 2.090 to 2.151 cumulative update
 followed by the 2.151 to 2.172 update. A locally modified launcher can fail the full
 check even when the data matches. Neither command writes to the installation.
-The installer and its pinned 2.123 cumulative patch are unchanged.
+The launcher targets 2.172 and retains the 2.123 fingerprints to verify the upgrade source.
 
 Each change is tagged *observed* (seen in the patched data or code), *inferred* (read from it,
 not seen running) or *uncertain*. Script changes name the Behavior object and its state /

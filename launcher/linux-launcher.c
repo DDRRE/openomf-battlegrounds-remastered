@@ -787,7 +787,7 @@ static void model_init(const char *resources, gboolean preview) {
 	M.home = default_home();
 	M.preview = preview;
 	M.stages[0] = (Stage){"Game files", g_strdup("From your original CD or ISO"), "waiting"};
-	M.stages[1] = (Stage){"Bundled update", g_strdup("Updated offline to version 2.123"), "waiting"};
+	M.stages[1] = (Stage){"Bundled update", g_strdup("Updated offline to version 2.172"), "waiting"};
 	M.stages[2] = (Stage){"Local setup", g_strdup("Everything installed in your game folder"), "waiting"};
 	M.changed = M.needs_window = M.hide_window = M.quit = noop;
 	M.mods = g_ptr_array_new_with_free_func(mod_free);
@@ -798,13 +798,14 @@ static void model_init(const char *resources, gboolean preview) {
 }
 
 // Ask readiness.py (on the private Python) for a verified installation.
-static char *find_ready_game(void) {
+static char *find_ready_game(gboolean upgrade) {
 	char *python = g_build_filename(M.resources, "python/bin/python3", NULL);
 	char *script = g_build_filename(M.resources, "readiness.py", NULL);
 	const char *argv[] = {python, "-I", "-B", script, M.resources, M.home, M.project, NULL};
+	const char *upgrade_argv[] = {python, "-I", "-B", script, "--upgrade", M.resources, M.home, NULL};
 	char *out = NULL;
 	int status = 0;
-	gboolean ran = g_spawn_sync(NULL, (char **)argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, &out, NULL, &status, NULL);
+	gboolean ran = g_spawn_sync(NULL, (char **)(upgrade ? upgrade_argv : argv), NULL, G_SPAWN_DEFAULT, NULL, NULL, &out, NULL, &status, NULL);
 	g_free(python);
 	g_free(script);
 	if (!ran || !g_spawn_check_wait_status(status, NULL) || !out) {
@@ -1009,7 +1010,7 @@ static gboolean draw_sidebar(GtkWidget *widget, cairo_t *cr, gpointer data) {
 		cairo_restore(cr);
 	}
 	show_text(cr, x0, h - 92, "Monospace 9px", "#878f8c", "ARENA SYSTEMS", 0, 0);
-	show_text(cr, x1, h - 92, "Monospace 9px", "#ffb529", "2.123", 1, 0);
+	show_text(cr, x1, h - 92, "Monospace 9px", "#ffb529", "2.172", 1, 0);
 	show_text(cr, x0, h - 76, "Monospace 8px", "rgba(135,143,140,0.7)", "COMBAT CHASSIS / STANDBY", 0, 0);
 	cairo_save(cr);
 	double y0 = h - 42;
@@ -1200,12 +1201,17 @@ static void on_confirm_response(GtkDialog *dialog, int response, gpointer data) 
 
 static void ask_confirmation(void) {
 	char *name = g_path_get_basename(M.pending_source);
-	char *text = g_strdup_printf("Setup will install %s using the bundled update and tools. It works offline and "
-	                             "needs at least 3 GB of free space in %s.", name, M.home);
+	char *installed = g_build_filename(M.home, "game", NULL);
+	gboolean upgrade = g_strcmp0(M.pending_source, installed) == 0;
+	g_free(installed);
+	char *text = upgrade
+		? g_strdup("Upgrade the verified 2.123 installation to 2.172. Setup verifies the complete replacement before publishing it. You need 3 GB of free space.")
+		: g_strdup_printf("Setup will install %s using the bundled update and tools. It works offline and "
+		                  "needs at least 3 GB of free space in %s.", name, M.home);
 	const char *paragraphs[] = {text, NULL};
-	V.confirm = sheet("Set up Battlegrounds?", paragraphs, NULL);
+	V.confirm = sheet(upgrade ? "Upgrade Battlegrounds?" : "Set up Battlegrounds?", paragraphs, NULL);
 	sheet_button(V.confirm, "Cancel", GTK_RESPONSE_CANCEL, FALSE);
-	sheet_button(V.confirm, "Start setup", GTK_RESPONSE_ACCEPT, TRUE);
+	sheet_button(V.confirm, upgrade ? "Start upgrade" : "Start setup", GTK_RESPONSE_ACCEPT, TRUE);
 	g_signal_connect(V.confirm, "response", G_CALLBACK(on_confirm_response), NULL);
 	gtk_widget_show_all(V.confirm);
 	g_free(text);
@@ -1612,7 +1618,7 @@ static void build_window(void) {
 	V.sidebar = gtk_drawing_area_new();
 	gtk_widget_set_size_request(V.sidebar, 265, -1);
 	g_signal_connect(V.sidebar, "draw", G_CALLBACK(draw_sidebar), NULL);
-	atk_object_set_name(gtk_widget_get_accessible(V.sidebar), "One Must Fall: Battlegrounds. Open engine, version 2.123.");
+	atk_object_set_name(gtk_widget_get_accessible(V.sidebar), "One Must Fall: Battlegrounds. Open engine, game data version 2.172.");
 	gtk_box_pack_start(GTK_BOX(row), V.sidebar, FALSE, FALSE, 0);
 	GtkWidget *rule = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	add_class(rule, "rule");
@@ -1676,7 +1682,7 @@ static void build_window(void) {
 	GtkWidget *heading = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 	gtk_widget_set_margin_bottom(heading, 14);
 	gtk_box_pack_start(GTK_BOX(heading), label("GAME  SETUP", "mono muted"), FALSE, FALSE, 0);
-	gtk_box_pack_end(GTK_BOX(heading), label("2.123", "mono amber"), FALSE, FALSE, 0);
+	gtk_box_pack_end(GTK_BOX(heading), label("2.172", "mono amber"), FALSE, FALSE, 0);
 	gtk_box_pack_end(GTK_BOX(heading), label("TARGET  VERSION", "mono muted"), FALSE, FALSE, 0);
 	gtk_box_pack_start(GTK_BOX(panel), heading, FALSE, FALSE, 0);
 	for (int i = 0; i < 3; i++) {
@@ -1854,7 +1860,7 @@ int main(int argc, char **argv) {
 	}
 	model_init(resources, preview);
 	M.configuring = configure;
-	char *ready = preview ? NULL : find_ready_game();
+	char *ready = preview ? NULL : find_ready_game(FALSE);
 
 	if (!gtk_init_check(&argc, &argv)) {
 		// No display: a verified game can still start; setup needs a window.
@@ -1904,6 +1910,10 @@ int main(int argc, char **argv) {
 			char *path = g_canonicalize_filename(initial, NULL);
 			request_install(path);
 			g_free(path);
+		} else if (!M.configuring && engine_present() && manifest_present()) {
+			char *upgrade = find_ready_game(TRUE);
+			if (upgrade) request_install(upgrade);
+			g_free(upgrade);
 		}
 	}
 	refresh();
