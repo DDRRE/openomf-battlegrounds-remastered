@@ -7,6 +7,7 @@
 #include <filesystem>
 
 #include "de/objects_model.h"
+#include "de/contents.h"
 #include "game/forces.h"
 #include "game/particles.h"
 #include "game/particles.h"
@@ -81,6 +82,44 @@ void test_held_value(game::World &w) {
 
 // A method's instance locals are freed at the next tick (World::destroy_closed_instances), once,
 // and their blocks come back zeroed; instances the engine keeps (members, natives') are not freed.
+void test_paint_model(const std::filesystem::path &dir) {
+	de::World data(dir);
+	const auto file = de::new_guid();
+	de::NewObject har{"Test Fighter", "Description\\Creature\\Fighter", de::new_guid()};
+	de::NewObject model{"Model resource", "FighterModel", de::new_guid()};
+	de::NewObject wrong{"Other resource", "Image", de::new_guid()};
+	auto paint = [&](const char *name, const de::NewObject &ref, bool add_model) {
+		de::ContentsWriter contents;
+		auto chunk = contents.begin_chunk(1);
+		contents.end_chunk(chunk);
+		chunk = contents.begin_chunk(1);
+		contents.guid(har.guid);
+		auto resource = [&](const de::Guid &id) {
+			contents.boolean(true);
+			contents.u8(0x20);
+			contents.guid(file);
+			contents.guid(id);
+		};
+		resource(ref.guid);
+		if (add_model) resource(model.guid);
+		contents.end_chunk(chunk);
+		return de::NewObject{name, "Description\\FighterModelDescription", de::new_guid(), contents.take()};
+	};
+	const auto good = paint("Good paint", model, false);
+	const auto bad = paint("Wrong first resource", wrong, true);
+	data.set_file("TestPaint", de::write_objects_file("TestPaint", file, {har, model, wrong, good, bad}));
+	const auto fighter = data.by_guid(har.guid);
+	const auto expected = data.by_guid(model.guid);
+	const auto named = game::find_paint_model(data, fighter, "Good paint");
+	const auto chosen = game::paint_model(data, data.by_guid(good.guid));
+	check(expected && named.file == expected.file && named.index == expected.index,
+	      "a named paint resolves to the actual FighterModel");
+	check(expected && chosen.file == expected.file && chosen.index == expected.index,
+	      "a selected paint resolves to the same resource as a named paint");
+	check(!game::find_paint_model(data, fighter, "Unknown paint"), "unknown paint leaves the default selection");
+	check(!game::find_paint_model(data, fighter, "Wrong first resource"),
+	      "a paint whose first resource is not a FighterModel leaves the default selection");
+}
 void test_instance_reuse(game::World &w) {
 	vm::Instance inst;
 	vm::Executor ex(w.memory(), w, inst, 4096);
@@ -470,6 +509,10 @@ void test_landing_probe(game::World &w) {
 int main() {
 	const auto dir = std::filesystem::temp_directory_path() / "openbg-game-world-tests";
 	std::filesystem::create_directories(dir);
+	{
+		game::World w(dir);
+		test_paint_model(dir);
+	}
 	{
 		game::World w(dir);
 		test_held_value(w);

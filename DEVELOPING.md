@@ -181,6 +181,10 @@ Set `OPENBG_PROFILE_DIR` to use a different profile directory for one process. A
 
 `deobj-dump scripts <file.DEObjects> <dir>` extracts a data file's script source (into your local copy only; it is the game's).
 
+Use `openbg Data --launch Practice --choose Milano,Pyros --model Paint4` to
+select a named paint in the menu player. An unknown name keeps the default.
+The standalone fight player also accepts `--model` for its first fighter.
+
 ## The content editor
 
 `openbg-editor` (`engine/editor`, spec in [docs/EDITOR_SPEC.md](docs/EDITOR_SPEC.md)) edits a
