@@ -133,8 +133,27 @@ void register_core_natives(World &w) {
 		int32_t i = c.arg<int32_t>(0);
 		c.ret_object(o && i >= 0 && size_t(i) < o->children.size() ? o->children[size_t(i)] : nullptr);
 	});
-	reg("CObject::class CObject FindChildByName(string)",
-	    [](const NativeContext &c) { c.ret_object(find_child(c.self(), c.arg_string(0))); });
+	reg("CObject::class CObject FindChildByName(string)", [](const NativeContext &c) {
+		auto *owner = c.self();
+		const auto name = c.arg_string(0);
+		auto *child = find_child(owner, name);
+		if (!child && owner && owner->file && owner->shape != GameObject::Shape::None) {
+			// A scene affector's material properties are its attached objects
+			// in Core. The host keeps the per-affector copies in ForceSystem.
+			// Return the same copy that will receive the material's force.
+			for (const auto &ref : c.world.actor_properties({owner->file, owner->index})) {
+				if (!ref || ref.info().name != name || !ref.info().class_path.starts_with("UniqueActorProperty\\Material")) continue;
+				for (auto *material : c.world.forces->materials_of(*owner)) {
+					if (material->file == ref.file && material->index == ref.index) {
+						child = material;
+						break;
+					}
+				}
+				if (child) break;
+			}
+		}
+		c.ret_object(child);
+	});
 	reg("CObject::class CObject FindDescendantByName(string)",
 	    [](const NativeContext &c) { c.ret_object(find_descendant(c.self(), c.arg_string(0))); });
 	reg("CObject::class CObject Descendant(int)",
