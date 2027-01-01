@@ -179,6 +179,7 @@ void ParticleRenderer::ring(const game::ParticleInstance &in, const std::array<f
 // joint takes the average of its two segments' vertices. Test continuity first so we never
 // average a joint across a break. Texture modes 0-2 draw separate quads with the same geometry.
 void ParticleRenderer::stream(const game::World &world, const game::ParticleInstance &in, const float *view,
+                              const std::array<float, 3> &eye, bool glow_layer,
                               std::map<std::pair<GLuint, bool>, Batch> &batches) {
 	const de::ParticleRendererDef &d = *in.def;
 	de::Transform at = in.actor->world();
@@ -212,6 +213,12 @@ void ParticleRenderer::stream(const game::World &world, const game::ParticleInst
 		default: break;  // 0 and 3: constant
 		}
 		if (additive) c = {c[0] * c[3], c[1] * c[3], c[2] * c[3], 1};
+		if (glow_layer) {
+			// Match billboards. A ribbon can span depths, so attenuate each point.
+			const Vec at_world = local ? at.apply(p.pos) : p.pos;
+			const float k = std::fmin(d.glow_factor * 0.25f, 1.0f) * std::exp(-0.0007f * len(sub(at_world, eye)));
+			for (int j = 0; j < 3; ++j) c[size_t(j)] *= k;
+		}
 		return c;
 	};
 	size_t i = 0;
@@ -485,8 +492,7 @@ void ParticleRenderer::draw(const game::World &world, const float *vp, const flo
 			continue;
 		}
 		if (d.kind == "StreamParticleRenderer") {
-			if (glow_layer) continue;
-			stream(world, in, view, batches);
+			stream(world, in, view, cam, glow_layer, batches);
 			continue;
 		}
 		if (d.kind == "FourFaceTriangle") {
