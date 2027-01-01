@@ -157,6 +157,26 @@ void ParticleSystem::set_generator_size_multiplier(const de::ObjectRef &generato
 	}
 }
 
+std::pair<std::optional<bool>, std::optional<float>>
+ParticleSystem::generator_overrides(const de::ObjectRef &generator, const GameObject *actor) const {
+	const auto key = std::make_pair(std::make_pair(generator.file, generator.index), actor);
+	const auto spawning = generator_spawning_.find(key);
+	const auto size = generator_size_.find(key);
+	return {spawning == generator_spawning_.end() ? std::nullopt : std::optional<bool>{spawning->second},
+	        size == generator_size_.end() ? std::nullopt : std::optional<float>{size->second}};
+}
+
+void ParticleSystem::destroy_generator_instance(const de::ObjectRef &generator, const GameObject *actor) {
+	const auto key = std::make_pair(std::make_pair(generator.file, generator.index), actor);
+	generator_spawning_.erase(key);
+	generator_size_.erase(key);
+	// All renderers sharing a particle pool belong to the same generator and actor.
+	std::erase_if(instances_, [&](const auto &in) {
+		const auto &source = in->def->generator.object;
+		return in->actor == actor && source.file == generator.file && source.index == generator.index;
+	});
+}
+
 ParticleInstance &ParticleSystem::instance(GameObject *actor, const de::ParticleRendererDef *def) {
 	for (auto &in : instances_) {
 		if (in->actor == actor && in->def == def) return *in;
@@ -1264,6 +1284,19 @@ void register_particle_natives(World &w) {
 		uint32_t h = c.mem().alloc(8);
 		g_generator_instances[h] = {ref, a};
 		c.ret_u32(h);
+	});
+	// Core 2.172 0x201da680 looks up the actor's instance and deletes only that instance.
+	reg("CParticleGenerator::DestroyInstance(class CActor)", [](const NativeContext &c) {
+		const auto *generator = c.self();
+		const auto *actor = c.arg_object(0);
+		if (!generator || !generator->file || !actor) return;
+		const de::ObjectRef ref{generator->file, generator->index};
+		auto &handles = g_generator_instances_by_world[c.world.data().serial()];
+		std::erase_if(handles, [&](const auto &item) {
+			const auto &[source, owner] = item.second;
+			return owner == actor && source.file == ref.file && source.index == ref.index;
+		});
+		c.world.particles->destroy_generator_instance(ref, actor);
 	});
 	// InstanceSetParticleSizeMultiplierCaller (Core 0x701d5280): the instance's +0x64.
 	reg("CParticleGenerator::CInstance::SetParticleSizeMultiplier(float)", [](const NativeContext &c) {

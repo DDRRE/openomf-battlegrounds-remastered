@@ -6,6 +6,8 @@
 #include <cstring>
 #include <filesystem>
 
+#include "game/particles.h"
+#include "game/particles.h"
 #include "game/replay.h"
 #include "game/session.h"
 #include "game/runtime.h"
@@ -300,6 +302,66 @@ void test_hit_evade_interrupt() {
 	check(!game::can_state_interrupt(fighter, fall, evade), "fall cannot be interrupted by an unrelated overload");
 }
 
+void test_destroy_particle_instance(game::World &w) {
+	static vm::ScriptClass cls = [] {
+		vm::ScriptClass script;
+		script.code.classes.push_back({"CParticleGenerator", 0});
+		script.code.intrinsics.push_back({0, "class CInstance AssureInstance(class CActor,float)"});
+		script.code.intrinsics.push_back({0, "DestroyInstance(class CActor)"});
+		return script;
+	}();
+	vm::CompiledMethod compiled{};
+	vm::ScriptMethod method;
+	method.cls = &cls;
+	method.cm = &compiled;
+	vm::Instance instance{};
+	auto &mem = w.memory();
+	vm::Executor exec(mem, w, instance, 4096);
+	exec.start(method);
+	const uint32_t args = mem.alloc(12);
+	static const int file_tag = 0;
+	const auto *file = reinterpret_cast<const de::ObjectsFile *>(&file_tag);
+	auto *generator = w.create_child(nullptr, "Generator", "ParticleGenerator");
+	auto *other_generator = w.create_child(nullptr, "Other generator", "ParticleGenerator");
+	generator->file = other_generator->file = file;
+	generator->index = 4;
+	other_generator->index = 5;
+	auto *left = w.create_child(nullptr, "Left", "Actor");
+	auto *right = w.create_child(nullptr, "Right", "Actor");
+	auto call = [&](uint32_t method_index, game::GameObject *source, game::GameObject *actor) {
+		mem.set<uint32_t>(args, source->handle);
+		mem.set<uint32_t>(args + 4, actor->handle);
+		mem.set<float>(args + 8, 0.f);
+		w.intrinsic(exec, method_index, args);
+		return mem.get<uint32_t>(args);
+	};
+	const uint32_t handle = call(0, generator, left);
+	const uint32_t other_actor = call(0, generator, right);
+	const uint32_t other_source = call(0, other_generator, left);
+	const de::ObjectRef source{file, generator->index};
+	const de::ObjectRef sibling{file, other_generator->index};
+	for (auto [ref, actor] : {std::pair{source, left}, std::pair{source, right}, std::pair{sibling, left}}) {
+		w.particles->set_generator_spawning(ref, actor, false);
+		w.particles->set_generator_size_multiplier(ref, actor, 2.f);
+	}
+	const auto overrides = w.particles->generator_overrides(source, left);
+	check(overrides.first == false && overrides.second == 2.f, "the particle system recorded both overrides");
+	call(1, generator, left);
+	call(1, generator, left);
+	const auto cleared = w.particles->generator_overrides(source, left);
+	check(!cleared.first && !cleared.second, "destroy clears only the particle system's matching pair");
+	check(w.particles->generator_overrides(source, right) == overrides, "another actor keeps the generator's overrides");
+	check(w.particles->generator_overrides(sibling, left) == overrides, "another generator keeps the actor's overrides");
+	const uint32_t recreated = call(0, generator, left);
+	check(handle && recreated && handle != recreated, "destroying a particle instance invalidates its handle and allows re-creation");
+	check(other_actor && call(0, generator, right) == other_actor, "destroying a particle instance keeps the generator's other actors");
+	check(other_source && call(0, other_generator, left) == other_source, "destroying a particle instance keeps the actor's other generators");
+	w.destroy(right);
+	w.destroy(left);
+	w.destroy(other_generator);
+	w.destroy(generator);
+}
+
 }  // namespace
 
 int main() {
@@ -317,6 +379,10 @@ int main() {
 		game::World w(dir);
 		test_hit_evade_interrupt();
 		test_creature_queries(w);
+	}
+	{
+		game::World w(dir);
+		test_destroy_particle_instance(w);
 	}
 	printf("%s (%d failures)\n", failures ? "FAIL" : "OK", failures);
 	return failures != 0;
