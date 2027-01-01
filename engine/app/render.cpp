@@ -260,8 +260,11 @@ void detail_texture(GLuint t, const de::Image &img) {
 	if (!t || !img.adjust_level) return;
 	forget_detail_texture(t);
 	g_detail_textures.push_back({t, img.width, img.height});
-	g_applied_detail = g_texture_detail ? *g_texture_detail : 0;
-	set_detail_level(g_detail_textures.back(), g_applied_detail);
+	const int detail = g_texture_detail ? *g_texture_detail : 0;
+	set_detail_level(g_detail_textures.back(), detail);
+	// Only this texture is current. Keep a pending full update even if
+	// the requested level changes back before the next mesh draw.
+	if (detail != g_applied_detail) g_applied_detail = -1;
 }
 
 void forget_detail_texture(GLuint t) {
