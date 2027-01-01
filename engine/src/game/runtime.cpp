@@ -376,6 +376,7 @@ void World::destroy(GameObject *o) {
 		if (!b->destroyed_seq) b->destroyed_seq = destroyed;
 		by_handle_.erase(b->handle);
 		relays.erase(b);
+		instance_colours_.erase(b);
 		root_session.erase(b);
 		b->spawned = false;
 		b->active = false;
@@ -2310,6 +2311,38 @@ std::optional<float> World::held_value(const GameObject *from, const de::ObjectR
 			float f;
 			memcpy(&f, &v->second.bits, 4);
 			return f;
+		}
+	}
+	return std::nullopt;
+}
+
+void World::set_rgba_value(const GameObject *holder, const std::string &name, std::array<float, 4> rgba) {
+	instance_colours_[holder][name] = rgba;
+}
+
+std::optional<de::ColorValue> World::bound_colour(const GameObject *from, const de::ColorValue &colour) const {
+	if (instance_colours_.empty()) return std::nullopt;
+	if (!colour.color && !colour.map && colour.object) {
+		int steps = 0;
+		for (const GameObject *holder = from; holder && steps++ < 64; holder = holder->parent ? holder->parent : holder->detached_from) {
+			for (const GameObject *child : holder->children) {
+				if (child->file != colour.object.file || child->index != colour.object.index) continue;
+				auto values = instance_colours_.find(holder);
+				if (values == instance_colours_.end()) return std::nullopt;
+				auto value = values->second.find(child->name);
+				if (value == values->second.end()) return std::nullopt;
+				de::ColorValue bound = colour;
+				bound.rgba = value->second;
+				return bound;
+			}
+		}
+	}
+	// A map is a sampled image, so only the nested RGBA value can be overridden.
+	if (colour.color) {
+		if (auto inner = bound_colour(from, *colour.color)) {
+			de::ColorValue bound = colour;
+			bound.color = std::make_shared<de::ColorValue>(std::move(*inner));
+			return bound;
 		}
 	}
 	return std::nullopt;
