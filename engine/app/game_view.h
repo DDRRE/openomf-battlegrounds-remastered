@@ -88,6 +88,7 @@ public:
 	std::array<float, 16> drawn_vp{};  // the last draw's view-projection
 
 	render::ArenaRenderer arena_r;
+	bool loading_gutters = false;
 	render::OverlayRenderer overlay;
 	render::ParticleRenderer particles_r;
 	render::ShadowRenderer shadows_r;

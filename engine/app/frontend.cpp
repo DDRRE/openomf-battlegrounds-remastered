@@ -1090,6 +1090,11 @@ int main(int argc, char **argv) {
 			glViewport(0, 0, dw, dh);
 			// A session's scene (DE_CSceneViewerControl3d over the whole window), then the GUI.
 			bool game_shown = world.session != nullptr;
+			// Rules is the pre-match loading page on either side of the transition.
+			const bool loading_rules = (app.current && app.current->name == "Rules") ||
+			                           (app.next && app.next->name == "Rules");
+			const bool loading_gutters = vpt.wide && loading_rules;
+			view.loading_gutters = loading_gutters;
 			if (game_shown) {
 				render::g_capture = world.capturing();
 				{ PERF_ZONE("frame.view_draw"); view.draw(dw, dh, fr, shot != nullptr); }
@@ -1237,6 +1242,7 @@ int main(int argc, char **argv) {
 			particles_r.only = nullptr;
 			if (!game_shown) {
 				overlay.draw_world(world, vp);
+				if (loading_gutters) overlay.loading_gutters(dw, dh);
 				overlay.draw(world, vpt.wide ? dw : vpt.w, vpt.h);
 			}
 			if (vpt.wide) glViewport(vpt.x, vpt.y, vpt.w, vpt.h);
@@ -1276,11 +1282,24 @@ int main(int argc, char **argv) {
 					if (c.read_only) overlay.rect(c.left, c.top, c.right, c.bottom, cover, vpt.w, vpt.h);
 				}
 			}
-			// The doors close over the page's controls, which are 3D controls behind them in the original.
-			if (vpt.wide) glViewport(0, 0, dw, dh);
-			actors_r.draw(world.data(), doors, vp, eye);
-			if (vpt.wide) glViewport(vpt.x, vpt.y, vpt.w, vpt.h);
-			render::g_lighting = game_lighting;
+			if (!vpt.wide) {
+				actors_r.draw(world.data(), doors, vp, eye);
+				render::g_lighting = game_lighting;
+			}
+			if (vpt.wide) {
+				if (!doors.empty()) {
+					glViewport(0, 0, dw, dh);
+					// Stretch the authored 4:3 blades horizontally to cover both gutters.
+					// The page UI sits behind the blades. Notifications stay above them.
+					float door_projection[16], door_vp[16];
+					glu::perspective(door_projection, vfov, aspect, 0.01f, 100.0f);
+					glu::mul(door_vp, door_projection, view);
+					glClear(GL_DEPTH_BUFFER_BIT);
+					actors_r.draw(world.data(), doors, door_vp, eye);
+					glViewport(vpt.x, vpt.y, vpt.w, vpt.h);
+				}
+				render::g_lighting = game_lighting;
+			}
 			if (game::ui::Gui *g = app.notification_gui()) {
 				std::vector<game::ui::DrawItem> items;
 				g->paint(items);

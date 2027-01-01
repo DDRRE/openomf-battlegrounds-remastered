@@ -767,7 +767,11 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 		glow_r.end(dw, dh);
 	}
 	render::draw_top_layer(top_layer, view);
-	if (!capture_camera) overlay.draw(world, dw, dh);
+	if (!capture_camera) {
+		// The loading page owns the entire composition through the hand-off.
+		if (loading_gutters) overlay.loading_gutters(dw, dh);
+		else overlay.draw(world, dw, dh);
+	}
 }
 
 }  // namespace app

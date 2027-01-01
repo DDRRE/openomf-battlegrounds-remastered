@@ -43,6 +43,7 @@ public:
 	// A quad with a colour per corner (the control bevels' vertex colours), corners in screen
 	// fractions with y down.
 	void quad4(const float *xy, const float *rgba, int width, int height);
+	void loading_gutters(int width, int height);
 
 private:
 	struct FontGL {
