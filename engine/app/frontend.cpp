@@ -563,6 +563,16 @@ int main(int argc, char **argv) {
 			};
 			if (!u.activate_hooks.empty()) sel->on_begin = [&world, ui](game::ui::AppManager &) { game::ui_manager_began(world, ui); };
 			printf("UI \"%s\": %zu descriptions\n", u.description.c_str(), sel->pool.size());
+#ifdef OPENBG_HOST_ONLY
+			if (u.description == "Choose Team" && opts.team) {
+				const auto index = size_t(opts.team - 1);
+				if (index >= sel->pool.size()) throw std::runtime_error("requested team is unavailable");
+				const auto &team = sel->pool[index].info();
+				printf("UI \"%s\": chose team %d (%s)\n", u.description.c_str(), opts.team, team.name.c_str());
+				game::complete_ui(world, ui, team.guid);
+				return;
+			}
+#endif
 			for (auto &d : sel->pool) {
 				if (std::find(choose.begin(), choose.end(), d.info().name) != choose.end()) {
 					printf("UI \"%s\": chose %s\n", u.description.c_str(), d.info().name.c_str());
