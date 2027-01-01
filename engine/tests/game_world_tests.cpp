@@ -1,9 +1,12 @@
 // World behaviour on objects made in the test, without game data (an empty data folder).
 #include <algorithm>
+#include <cmath>
+#include <memory>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 
+#include "game/replay.h"
 #include "game/session.h"
 #include "game/runtime.h"
 
@@ -229,6 +232,74 @@ void test_session_actor_in_focus(game::World &w) {
 	w.destroy(session->obj);
 }
 
+// Exercise the registrations, including the VM argument layout and the
+// distinction between an instant method and the last state entered.
+void test_creature_queries(game::World &w) {
+	game::Brain brain;
+	brain.cls.code.classes = {{"CObject::CVector", 0}, {"CCreature", 0}};
+	brain.cls.code.intrinsics = {{0, "float GetYRotation()"}, {1, "bool IsCurrentStateName(string)"}};
+	brain.exec = std::make_unique<vm::Executor>(w.memory(), w, brain.inst, 4096);
+	vm::CompiledMethod now{}, saved{};
+	now.name = "Instant()";
+	now.flags[0] = true;
+	saved.name = "CounterBlockState()";
+	saved.flags[3] = true;
+	vm::ScriptMethod active{}, state{};
+	active.cm = &now;
+	state.cm = &saved;
+	active.cls = state.cls = &brain.cls;
+	brain.exec->start(active);
+	auto *fighter = w.create_child(nullptr, "Test", "Actor");
+	fighter->brain = &brain;
+	auto &mem = w.memory();
+	const auto args = mem.alloc(8);
+	const auto vec = mem.alloc(12);
+	const auto yaw = [&](float x, float z) {
+		game::write_vec(mem, vec, {x, 5, z});
+		mem.set<uint32_t>(args, vec);
+		w.intrinsic(*brain.exec, 0, args);
+		return mem.get<float>(args);
+	};
+	check(yaw(1, 0) == 1.5707969665527344f, "vector yaw uses the original offset");
+	check(std::fabs(yaw(-1, 0) - 4.7123899f) < 1e-6f, "vector yaw stays unwrapped");
+	check(std::fabs(yaw(1, -1) - 0.7853988f) < 1e-6f, "vector yaw uses the XZ plane");
+	const auto matches = [&](const char *query) {
+		const auto len = uint32_t(strlen(query) + 1);
+		const auto text = mem.alloc(len);
+		memcpy(mem.ptr(text, len), query, len);
+		mem.set<uint32_t>(args, fighter->handle);
+		mem.set<uint32_t>(args + 4, text);
+		w.intrinsic(*brain.exec, 1, args);
+		return mem.get<uint32_t>(args) != 0;
+	};
+	check(!matches("") && !matches("Instant"), "an instant alone is not a state");
+	brain.exec->start(state);
+	brain.exec->start(active);
+	check(matches("CounterBlock") && matches(saved.name.c_str()), "state name accepts a prefix or the full name");
+	check(matches("") && !matches("Instant") && !matches("counterBlock"), "state lookup uses saved state and case");
+	saved.name = "\x80";
+	check(!matches("\x80"), "query bytes are sign extended");
+	fighter->brain = nullptr;
+	check(!matches(""), "no state on an object without a brain");
+}
+
+void test_hit_evade_interrupt() {
+	game::GameObject fighter;
+	fighter.fighter = true;
+	vm::CompiledMethod fall{}, evade{};
+	fall.name = "Fall(byte)";
+	fall.signature = "BFighter:StandardGetHit.FlyingFall(byte)";
+	evade.name = "HitEvade(byte)";
+	evade.signature = "BFighter:AirHitEvade(byte)";
+	check(game::can_state_interrupt(fighter, fall, evade), "fall can be interrupted by the 2.151 hit evade");
+	evade.name = "HitEvade(byte,bool)";
+	evade.signature = "BFighter:AirHitEvade(byte,bool)";
+	check(game::can_state_interrupt(fighter, fall, evade), "fall can be interrupted by the 2.172 hit evade");
+	evade.name = "HitEvade(byte,float)";
+	evade.signature = "BFighter:AirHitEvade(byte,float)";
+	check(!game::can_state_interrupt(fighter, fall, evade), "fall cannot be interrupted by an unrelated overload");
+}
+
 }  // namespace
 
 int main() {
@@ -241,6 +312,11 @@ int main() {
 		test_scene_lists(w);
 		test_remove_event_relays(w);
 		test_session_actor_in_focus(w);
+	}
+	{
+		game::World w(dir);
+		test_hit_evade_interrupt();
+		test_creature_queries(w);
 	}
 	printf("%s (%d failures)\n", failures ? "FAIL" : "OK", failures);
 	return failures != 0;

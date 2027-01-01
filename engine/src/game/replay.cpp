@@ -1231,10 +1231,12 @@ bool add_lagged_state(StateManager &sm, uint32_t t, const std::vector<uint8_t> &
 
 }  // namespace
 
-// DE_COMF2Fighter::CanStateInterrupt (OMF 0x1072aad0, 2.096; DE_CActor's says no): a lagged
-// Fall(byte) may give way to HitEvade(byte), and Block(class CAttackInfo,bool) to FromBlock or
-// either block counter. Methods are compared by their own names.
-bool can_state_interrupt(const GameObject &actor, const std::string &current, const std::string &next) {
+// DE_COMF2Fighter::CanStateInterrupt (OMF 2.096 0x1072aad0, DE_CActor rejects):
+// Fall(byte) may give way to HitEvade(byte) or the boolean overload in 2.172.
+// The compiled name is the short string read from the method header. A full
+// signature can also include the class and state path, so keep its existing
+// short-name fallback for callers whose compiled name is absent or qualified.
+bool can_state_interrupt(const GameObject &actor, const vm::CompiledMethod &current, const vm::CompiledMethod &next) {
 	if (!actor.fighter) return false;
 	auto own = [](const std::string &m) {
 		std::string n = m.substr(m.rfind(':') == std::string::npos ? 0 : m.rfind(':') + 1);
@@ -1243,8 +1245,9 @@ bool can_state_interrupt(const GameObject &actor, const std::string &current, co
 		if (n.size() > 2 && n.ends_with("()")) n.resize(n.size() - 2);
 		return n;
 	};
-	std::string a = own(current), b = own(next);
-	if (a == "Fall(byte)" && b == "HitEvade(byte)") return true;
+	std::string a = own(current.signature), b = own(next.signature);
+	const auto hit_evade = [](const std::string &name) { return name == "HitEvade(byte)" || name == "HitEvade(byte,bool)"; };
+	if ((current.name == "Fall(byte)" || a == "Fall(byte)") && (hit_evade(next.name) || hit_evade(b))) return true;
 	return a == "Block(class CAttackInfo,bool)" && (b == "FromBlock" || b == "RightBlockCounter" || b == "LeftBlockCounter");
 }
 
@@ -1689,7 +1692,7 @@ const vm::ScriptMethod *packed_state_method(World &w, GameObject &o, const std::
 bool interruptible(World &w, GameObject &o, const std::vector<uint8_t> &bytes) {
 	if (!o.fighter || !o.brain || !o.brain->exec) return false;
 	const vm::ScriptMethod *now = o.brain->exec->current_state(), *next = packed_state_method(w, o, bytes);
-	return now && next && can_state_interrupt(o, now->cm->signature, next->cm->signature);
+	return now && next && can_state_interrupt(o, *now->cm, *next->cm);
 }
 
 bool same_data(World &w, const LocalState &a, const LocalState &b) {
