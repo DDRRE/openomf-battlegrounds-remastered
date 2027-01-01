@@ -12,6 +12,8 @@ The port follows the final official patch, 2.123. `re/scripts/rtpatch_chain.sh` 
 - `PLACEHOLDERS.md`: every stand-in, fixed answer and missing piece.
 - `tools/`: standalone modding tools. `tools/deobjects-editor` (`deobjects-edit`) unpacks a `.DEObjects` file to editable JSON and packs it back byte for byte; [docs/DEOBJECTS_FORMAT.md](docs/DEOBJECTS_FORMAT.md) documents the format.
 
+Set `OPENBG_DEBUG_PAINT_CACHE=1` to trace whether a painted actor texture reuses prepared pixels.
+
 ## The engine
 
 - `engine/`: the native reimplementation (C++20, CMake). It currently contains:
