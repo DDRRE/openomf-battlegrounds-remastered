@@ -7,6 +7,7 @@
 #include <filesystem>
 
 #include "game/particles.h"
+#include "game/particles.h"
 #include "game/replay.h"
 #include "game/session.h"
 #include "game/runtime.h"
@@ -337,8 +338,20 @@ void test_destroy_particle_instance(game::World &w) {
 	const uint32_t handle = call(0, generator, left);
 	const uint32_t other_actor = call(0, generator, right);
 	const uint32_t other_source = call(0, other_generator, left);
+	const de::ObjectRef source{file, generator->index};
+	const de::ObjectRef sibling{file, other_generator->index};
+	for (auto [ref, actor] : {std::pair{source, left}, std::pair{source, right}, std::pair{sibling, left}}) {
+		w.particles->set_generator_spawning(ref, actor, false);
+		w.particles->set_generator_size_multiplier(ref, actor, 2.f);
+	}
+	const auto overrides = w.particles->generator_overrides(source, left);
+	check(overrides.first == false && overrides.second == 2.f, "the particle system recorded both overrides");
 	call(1, generator, left);
 	call(1, generator, left);
+	const auto cleared = w.particles->generator_overrides(source, left);
+	check(!cleared.first && !cleared.second, "destroy clears only the particle system's matching pair");
+	check(w.particles->generator_overrides(source, right) == overrides, "another actor keeps the generator's overrides");
+	check(w.particles->generator_overrides(sibling, left) == overrides, "another generator keeps the actor's overrides");
 	const uint32_t recreated = call(0, generator, left);
 	check(handle && recreated && handle != recreated, "destroying a particle instance invalidates its handle and allows re-creation");
 	check(other_actor && call(0, generator, right) == other_actor, "destroying a particle instance keeps the generator's other actors");

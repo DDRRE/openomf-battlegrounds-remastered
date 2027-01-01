@@ -190,6 +190,8 @@ public:
 	// The instance's particle size multiplier (+0x64), likewise kept for instances not made yet.
 	void set_generator_size_multiplier(const de::ObjectRef &generator, const GameObject *actor, float m);
 	void destroy_generator_instance(const de::ObjectRef &generator, const GameObject *actor);
+	std::pair<std::optional<bool>, std::optional<float>>
+	generator_overrides(const de::ObjectRef &generator, const GameObject *actor) const;
 	const de::ParticleRendererDef *renderer(const de::ObjectRef &r);
 	// SetHeightScale: the renderer object's +0x74 (one object, shared by everything that draws it).
 	void set_renderer_height(const de::ObjectRef &r, float h);
