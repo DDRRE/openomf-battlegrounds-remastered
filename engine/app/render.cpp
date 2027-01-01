@@ -1516,6 +1516,8 @@ void ArenaRenderer::set_light_owners(const std::function<const void *(const std:
 }
 
 void ArenaRenderer::draw(const float *vp, const float *eye) {
+	// The frontend also draws a view while no session arena is loaded.
+	if (!prog_) return;
 	use_mesh_program(prog_, vp, eye);
 	glUniformMatrix4fv(glGetUniformLocation(prog_, "model"), 1, GL_FALSE, kIdentity);
 	++g_arena_draws;
@@ -1581,6 +1583,7 @@ static void draw_glow_batches(GLuint prog_, const std::vector<MeshBatch> &batche
 // ones take a quarter of it, clamped to 1, and fade into black exponential fog (density 0.0007;
 // 0.7 for AddToLightMap passes); the SpecularFactor ones (flag 0x800) take it whole, no fog.
 void ArenaRenderer::draw_glow(const float *vp, const float *eye) {
+	if (!prog_) return;
 	use_mesh_program(prog_, vp, eye);
 	glUniformMatrix4fv(glGetUniformLocation(prog_, "model"), 1, GL_FALSE, kIdentity);
 	draw_glow_batches(prog_, batches_, nullptr);
