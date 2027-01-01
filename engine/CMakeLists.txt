@@ -282,7 +282,7 @@ add_executable(editor-har-import-tests tests/editor_har_import_tests.cpp)
 target_link_libraries(editor-har-import-tests PRIVATE editor-core game)
 add_test(NAME editor-har-import COMMAND editor-har-import-tests "${OPENBG_DATA_DIR}")
 
-endif()
+endif() # NOT OPENBG_PLAYERS_ONLY
 # Native viewer (SDL2 + OpenGL 4.1 core).
 if(NOT TARGET SDL2::SDL2)
 	find_package(SDL2 REQUIRED)
@@ -362,7 +362,7 @@ target_link_libraries(openbg-editor PRIVATE editor-core game dmusic imgui ${OPEN
 if(WIN32)
 	set_target_properties(openbg-editor PROPERTIES WIN32_EXECUTABLE TRUE)
 endif()
-endif()
+endif() # NOT OPENBG_PLAYERS_ONLY
 
 if(WIN32)
 	# Every program gets the manifest: UTF-8 arguments and paths, DPI awareness, Windows 10/11.
