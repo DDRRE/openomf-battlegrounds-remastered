@@ -1290,7 +1290,11 @@ public:
 		if (hide_ > 0) return;
 		float end = float(replay_end_ms(w));
 		if (end <= 0) return;
-		if (slider_ != last_slider_) w.passed_ms += double(end * slider_ - w.scene_ms());  // seek
+		if (slider_ != last_slider_) {
+			const auto *session = replay_session(w);
+			if (session && session->obj)
+				w.passed_ms += replay_seek_delta(end, slider_, w.scene_ms(), w.scene_clock(session->obj).scale);
+		}
 		slider_ = std::clamp(w.scene_ms() / end, 0.0f, 1.0f);
 		if (ff_) ff_ = 0, mode_ = mode_ != 1 ? 1 : 0;
 		if (rewind_) rewind_ = 0, mode_ = mode_ != 2 ? 2 : 0;
