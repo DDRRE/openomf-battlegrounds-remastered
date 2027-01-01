@@ -258,7 +258,7 @@ std::vector<std::vector<uint8_t>> pe_deobjects_resources(const std::vector<uint8
 }
 
 CursorImage read_game_cursor(const std::filesystem::path &data_dir) {
-	const auto module = read_file(data_dir.parent_path() / "Engine" / "Core.ModuleDLL");
+	const auto module = read_file(engine_directory(data_dir) / "Core.ModuleDLL");
 	// Core's EnsureMouseCursor uses group 111 for the normal arrow on Windows NT.
 	for (auto group : pe_resources(module, {}, 12, 111)) {
 		if (group.size() < 6 || u16_at(group, 0) != 0 || u16_at(group, 2) != 2) continue;
@@ -333,7 +333,7 @@ World::World(const std::filesystem::path &dir, const std::function<bool(const st
 	for (auto &[upper, p] : paths) add(p.stem().string(), read_file(p), true);
 	// The objects files built into the engine modules, named after their master object
 	// (COREMeshes, COREImages).
-	auto engine = dir.parent_path() / "Engine";
+	auto engine = engine_directory(dir);
 	if (std::filesystem::exists(engine / "Core.ModuleDLL")) {
 		for (auto &res : pe_deobjects_resources(read_file(engine / "Core.ModuleDLL"))) {
 			try {

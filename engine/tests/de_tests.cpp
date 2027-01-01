@@ -16,6 +16,7 @@
 #include "de/mesh.h"
 #include "de/md5.h"
 #include "de/objects_file.h"
+#include "de/scene.h"
 #include "vm/disasm.h"
 #include "vm/executor.h"
 #include "vm/script.h"
@@ -381,10 +382,26 @@ static void test_avi(const std::filesystem::path &dir) {
 
 int main(int argc, char **argv) {
 	de::init_platform();
+	const auto data = std::filesystem::path("game") / "Data";
+	const auto engine = std::filesystem::path("game") / "Engine";
+	CHECK(de::engine_directory(data) == engine);
+	CHECK(de::engine_directory(data / "") == engine);
+	CHECK(de::engine_directory(data / ".") == engine);
+	CHECK(de::engine_directory("Data/") == "Engine");
+	CHECK(de::engine_directory(".") == std::filesystem::path("..") / "Engine");
 	test_squeezed();
 	test_md5();
 	if (argc > 1) {
 		try {
+			// Engine is optional. A missing cursor uses the operating system's pointer.
+			const std::filesystem::path dir(argv[1]);
+			const auto cursor = de::read_game_cursor(dir);
+			for (const auto &alias : {dir / "", dir / "."}) {
+				const auto other = de::read_game_cursor(alias);
+				CHECK(cursor.width == other.width && cursor.height == other.height);
+				CHECK(cursor.hot_x == other.hot_x && cursor.hot_y == other.hot_y);
+				CHECK(cursor.rgba == other.rgba);
+			}
 			test_creature(argv[1]);
 			test_creature_toc(argv[1]);
 			test_write_creature(argv[1]);
