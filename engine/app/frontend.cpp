@@ -1090,6 +1090,7 @@ int main(int argc, char **argv) {
 			glViewport(0, 0, dw, dh);
 			// A session's scene (DE_CSceneViewerControl3d over the whole window), then the GUI.
 			bool game_shown = world.session != nullptr;
+			// Rules is the pre-match loading page on either side of the transition.
 			const bool loading_rules = (app.current && app.current->name == "Rules") ||
 			                           (app.next && app.next->name == "Rules");
 			const bool loading_gutters = vpt.wide && loading_rules;
@@ -1285,6 +1286,20 @@ int main(int argc, char **argv) {
 				actors_r.draw(world.data(), doors, vp, eye);
 				render::g_lighting = game_lighting;
 			}
+			if (vpt.wide) {
+				if (!doors.empty()) {
+					glViewport(0, 0, dw, dh);
+					// Stretch the authored 4:3 blades horizontally to cover both gutters.
+					// The page UI sits behind the blades. Notifications stay above them.
+					float door_projection[16], door_vp[16];
+					glu::perspective(door_projection, vfov, aspect, 0.01f, 100.0f);
+					glu::mul(door_vp, door_projection, view);
+					glClear(GL_DEPTH_BUFFER_BIT);
+					actors_r.draw(world.data(), doors, door_vp, eye);
+					glViewport(vpt.x, vpt.y, vpt.w, vpt.h);
+				}
+				render::g_lighting = game_lighting;
+			}
 			if (game::ui::Gui *g = app.notification_gui()) {
 				std::vector<game::ui::DrawItem> items;
 				g->paint(items);
@@ -1292,18 +1307,6 @@ int main(int argc, char **argv) {
 				draw_items(items);
 			}
 			glViewport(0, 0, dw, dh);
-			if (vpt.wide) {
-				if (!doors.empty()) {
-					// Fill the full window with the authored 4:3 blades. Composite them
-					// over the side panels and both pages' UI throughout the hand-off.
-					float door_projection[16], door_vp[16];
-					glu::perspective(door_projection, vfov, aspect, 0.01f, 100.0f);
-					glu::mul(door_vp, door_projection, view);
-					glClear(GL_DEPTH_BUFFER_BIT);
-					actors_r.draw(world.data(), doors, door_vp, eye);
-				}
-				render::g_lighting = game_lighting;
-			}
 			// The VCR's Snapshot (TakeScreenShot): the drawn frame, saved to the Pictures folder.
 			if (app.snapshot_requested) {
 				app.snapshot_requested = false;
