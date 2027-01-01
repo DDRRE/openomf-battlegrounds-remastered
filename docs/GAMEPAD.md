@@ -51,7 +51,7 @@ Regular play starts with **Swivel / Rear view**. Move the right stick to look an
 
 Flick left or right to look up to 18° sideways. Hold to keep looking. Release and the camera eases back over 280 ms. A quick full flick takes about 103 ms to reach its peak, even when you let go early. The tick above the fight points back to your usual view. Your camera still follows your fighter at the same elevation. Steering, attacks and sound direction stay with the fighter.
 
-A launcher can set `OPENBG_GLANCE=flick` for regular fights. The existing Ctrl+F8 shortcut cycles Original, 18°, 25°, field-of-view limit, Flick look and Swivel.
+A launcher can set `OPENBG_GLANCE=flick` for regular fights. The existing Ctrl+F8 shortcut cycles Original, 18°, 25°, field-of-view limit, Flick look and Swivel. Movement Lab uses its own camera choice while active.
 
 ### Evade / Jump
 
@@ -67,7 +67,29 @@ Push clearly past halfway. Diagonals leave the choice open until one axis domina
 
 An evade or crouch temporarily replaces left-stick direction. Turning resumes one input sample after release, so standing up cannot accidentally start a sidestep. A held D-pad or keyboard direction takes priority over these moves. Existing jump and duck buttons stay active. If one takes over, centre RS to rearm. Punches, kicks, trigger pairs and stick-click bindings keep their assignments.
 
-`OPENBG_GLANCE=evade` assigns the stick to defence for this session. The stick still controls the menu cursor. Ctrl+F8 only cycles camera choices.
+`OPENBG_GLANCE=evade` assigns the stick to defence for this session. The stick still controls the menu cursor. Movement Lab starts in its own camera mode. Selecting Evade / Jump from Controls takes precedence over the lab while that option is active. Ctrl+F8 only cycles camera choices.
+
+## Optional movement trial in Solo Practice
+
+Start the full player with `--launch Practice` and set `OPENBG_PRACTICE_CONTROLS=flick` to try **Flick look** first. Use `OPENBG_PRACTICE_CONTROLS=look` for the earlier four choices starting at **Free look**, or leave the variable unset for ordinary play. The trial is limited to local, unrecorded Practice.
+
+In **Flick look**, flick the right stick to glance around your fighter. Hold it to keep looking or release it to ease back over 280 ms. A quick full sideways flick reaches 18° in about 103 ms even if you released early. Vertical travel is about 7.6° each way. For a wider view that stays where you leave it, choose **Free look**.
+
+Centre both sticks and release the D-pad and keyboard directions. Click **L3** to advance through these modes. A click while steering queues the change until you release. Click again before releasing to cancel it.
+
+| Mode | Left stick | Right stick |
+| --- | --- | --- |
+| Flick look (optional) | Turn and advance as usual | Flick to glance, release to return |
+| Free look | Turn and advance as usual | Look around your fighter |
+| Strafe | Move sideways or forward relative to your fighter | Look around your fighter |
+| Free movement | Start moving relative to the view when the stick engages | Pan without redirecting a held move |
+| Original | Turn and advance as usual | Use the original camera |
+
+In Free movement, hold forward and pan. Your path stays the same until you centre the left stick and press forward again. **The D-pad always uses the original directions.** Use it for deliberate turns and special moves. After using the D-pad or keyboard to take over movement, centre the left stick before moving with it again.
+
+In any mode except Original, centre the right stick and click **R3** to follow a visible opponent. Click again or pan to release. If no rival is visible, the click resets the view. Following can end when a rival disappears. It never turns your fighter or aims an attack. If a stick click already has a combat binding, that binding wins.
+
+**Try a side strike.** Hold the left stick right and press right punch, then try the opposite side. The original move recogniser still reads the direction you pressed. Even when the camera makes you travel towards an opponent, a sideways input can produce a side strike that misses. Centre the stick and compare a neutral punch. Existing animations can slide during sideways travel.
 
 ## Fighting
 

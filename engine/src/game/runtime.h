@@ -512,6 +512,14 @@ public:
 	std::vector<de::ObjectRef> behavior_globals(const de::ObjectRef &behavior) const;
 	GameObject *global_object(const de::ObjectRef &r);
 	Input input;
+	// Transient, set by the local Practice player for one tick only.
+	// This is not an input record or a replicated fighter property.
+	struct PracticeTravel {
+		uint32_t actor = 0;
+		float forward = 0, left = 0;
+		unsigned applied = 0;
+		int last_action = 0;
+	} practice_travel;
 	std::map<std::string, InputSequence> standard_inputs;  // kind 26 (Fighter.DEObjects)
 	std::map<std::string, InputSequence> fighter_inputs;   // kind 24 (the fighter's own bank)
 	std::vector<InputRecord> input_history;

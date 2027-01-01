@@ -29,6 +29,7 @@
 #include "desktop_capture.h"
 #include "pad_menu.h"
 #include "pad_stick_moves.h"
+#include "practice_control.h"
 #include <cstdlib>
 
 #include <algorithm>
@@ -921,7 +922,9 @@ int main(int argc, char **argv) {
 		capture_pad.attach();
 		pad::Menu pad_menu;
 		pad::StickMoves stick_moves;
-		view.glance.start();
+		app::PracticeControl exercise;
+		exercise.start(!host && join.empty() && replay_path.empty() && launch=="Practice");
+		view.glance.start(exercise.armed() ? pad::Glance::Mode::Flick : pad::Glance::Mode::Swivel);
 		const auto &game_view=view;
 		pad_menu.connect_glance(view.glance.mode);
 		bool running = true, ui_begun = false;
@@ -1105,6 +1108,9 @@ int main(int argc, char **argv) {
 				}
 				const bool active_input=combat && fighting() && !pad_menu.editing() && !controller.waiting();
 				const bool evade_stick=view.glance.mode==pad::Glance::Mode::Evade;
+				// The movement comparison owns RS only in camera modes.
+				exercise.sample(world,view.fighters,pad_menu.trial_frame(),controller,desktop,
+				                !evade_stick && active_input && netgame.state()==game::NetGame::State::Idle,frame_ms);
 				stick_moves.apply(evade_stick && active_input && !game::replaying(world),view.fighters,
 				                  pad_menu.trial_frame(),controller,frame_ms,desktop,world.input);
 				if (controller.waiting()) world.input={};
@@ -1130,6 +1136,7 @@ int main(int argc, char **argv) {
 			app.waiting_for_local_input = controller.waiting() && netgame.state() == game::NetGame::State::Idle;
 			world.autopaused = app.autopaused();
 			{ PERF_ZONE("frame.world_tick"); world.tick(netgame.frame_ms(frame_ms)); }
+			exercise.finish(world,fr);
 			netgame.update();
 			net_trace(fr);
 			// Every 10 s of a network game, the link and the sync since the last line, for a player to
@@ -1188,10 +1195,12 @@ int main(int argc, char **argv) {
 			// A session's scene (DE_CSceneViewerControl3d over the whole window), then the GUI.
 			bool game_shown = world.session != nullptr;
 			const bool can_view=game_shown && combat && fighting() && !pad_menu.editing() && !controller.waiting();
-			view.glance.sample(can_view ? pad_menu.look() : pad::Look{},frame_ms,controller.owner_epoch());
+			view.orbit.sample(can_view && exercise.custom_view(),exercise.state,pad_menu.look(),frame_ms,controller.owner_epoch());
+			view.glance.sample(can_view && !exercise.active ? pad_menu.look() : pad::Look{},frame_ms,controller.owner_epoch());
 			if (game_shown) {
 				render::g_capture = world.capturing();
 				{ PERF_ZONE("frame.view_draw"); view.draw(dw, dh, fr, shot != nullptr); }
+				exercise.view_offset=view.orbit.yaw();
 				render::g_capture = false;
 				game_shown = view.has_arena();
 			}
@@ -1393,7 +1402,8 @@ int main(int argc, char **argv) {
 			}
 			glViewport(0, 0, dw, dh);
 			if (game_shown && fighting() && !desk.diagnostic() && !controller.waiting()) {
-				game_view.glance.draw(overlay,dw,dh);
+				if (exercise.active) exercise.draw(overlay,game_view.orbit,dw,dh);
+				else game_view.glance.draw(overlay,dw,dh);
 			}
 			if (!pad_menu.editing() || controller.waiting() || desk.diagnostic())
 				desk.draw(overlay,controller,world.input,dw,dh,!!app.current);
@@ -1448,6 +1458,7 @@ int main(int argc, char **argv) {
 			SDL_GL_SwapWindow(win);
 		}
 		if (mouse_hidden_for_pad) SDL_ShowCursor(SDL_ENABLE);
+		view.orbit.shutdown();
 		SDL_GL_DeleteContext(ctx);
 		capture_two.detach();
 		capture_pad.detach();

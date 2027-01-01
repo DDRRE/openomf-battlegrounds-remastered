@@ -3,6 +3,7 @@
 #include "gamepad.h"
 #include "pad_menu.h"
 #include "pad_seats.h"
+#include "pad_trial.h"
 #include "pad_turn_glance.h"
 #include "game/runtime.h"
 
@@ -874,6 +875,214 @@ void glance_menu(pad::Gamepad &pad, Device &dev) {
 	app.current.reset();
 	check(tick(0, -32768) == 0 && tick(30000, -9000) == 0 && tick(0, 0) == 0 && tick(-32768, 0) == -18,
 	      "18 degree glance ignores a carried menu pointer even without a transition frame");
+}
+
+void practice_trial(pad::Gamepad &pad, Device &dev) {
+	using Trial = pad::Trial;
+	using Mode = Trial::Mode;
+	constexpr int l3 = SDL_CONTROLLER_BUTTON_LEFTSTICK, r3 = SDL_CONTROLLER_BUTTON_RIGHTSTICK;
+	constexpr int rx = SDL_CONTROLLER_AXIS_RIGHTX, ry = SDL_CONTROLLER_AXIS_RIGHTY;
+	constexpr int lb = SDL_CONTROLLER_BUTTON_LEFTSHOULDER, rb = SDL_CONTROLLER_BUTTON_RIGHTSHOULDER;
+	auto near = [](float v, float expected) { return std::abs(v - expected) < 0.0002f; };
+	game::World world(std::filesystem::temp_directory_path(), [](const std::string &) { return false; });
+	AppManager app(world);
+	app.transition_state = 0;
+	pad::Menu menu;
+	Trial trial;
+	bool eligible = true;
+	uint32_t owner = pad.owner_epoch();
+	auto tick = [&](float offset = 0, game::Input desktop = {}) {
+		pump(pad);
+		world.input = desktop;
+		menu.tick(pad, app, 20);
+		return trial.update(menu.trial_frame(), pad.bindings, desktop, world.input, eligible, owner, 20, offset);
+	};
+	auto tap = [&](int key) {
+		dev.button(key, true);
+		auto out = tick();
+		dev.button(key, false);
+		tick();
+		return out;
+	};
+	auto steer = [&](int x, int y, float angle = 0) {
+		dev.axis(lx, x);
+		dev.axis(ly, y);
+		return tick(angle);
+	};
+	check(Trial::parse(nullptr) == Mode::Original && Trial::parse("FREE") == Mode::Original &&
+	      Trial::parse("flick") == Mode::Flick && Trial::parse("original") == Mode::Original && Trial::parse("look") == Mode::Look &&
+	      Trial::parse("strafe") == Mode::Strafe && Trial::parse("free") == Mode::Free,
+	      "Practice accepts the optional flick trial and rejects unknown settings");
+	pad.configure("");
+	dev.axis(rx, 0);
+	dev.axis(ry, 0);
+	steer(0, 0);
+	tick();
+	check(menu.trial_frame().ready && trial.mode() == Mode::Original && !tap(r3).pin_toggle &&
+	      !steer(32000, 0).active && world.input.right, "Original keeps the accepted body command and no pin");
+	dev.button(l3, true);
+	auto queued = tick();
+	check(queued.waiting && !queued.changed && tick().waiting && world.input.right,
+	      "L3 queues exactly one change during a held turn");
+	dev.axis(rx, 32000);
+	check(steer(0, 0).waiting, "mode waits for both sticks to return");
+	dev.axis(rx, 0);
+	auto look = tick();
+	check(look.changed && look.mode == Mode::Look && look.cancel_pin && !tick().changed,
+	      "neutral completes one switch while L3 remains down");
+	dev.button(l3, false);
+	tick();
+	dev.button(r3, true);
+	check(tick().pin_toggle && !tick().pin_toggle, "unbound R3 toggles once per fresh click");
+	dev.axis(ry, 29000);
+	check(tick().cancel_pin && !tick().pin_toggle, "a manual look breaks the pin even on vertical stick motion");
+	dev.axis(ry, 0);
+	dev.button(r3, false);
+	tick();
+	dev.axis(rx, -22000);
+	check(!tap(r3).pin_toggle && tick().cancel_pin, "manual RS wins over a simultaneous pin click");
+	dev.axis(rx, 0);
+	check(!steer(-32768, 0, 90).active && world.input.left && tap(l3).waiting && !tap(l3).waiting &&
+	      !steer(0, 0).changed, "a second L3 cancels a pending mode without changing Look steering");
+	check(tap(l3).mode == Mode::Strafe, "L3 selects body-relative strafe");
+	dev.axis(rt, 32767);
+	auto right = steer(32767, 0, -90);
+	check(right.active && near(right.left, -1) && near(right.forward, 0) && world.input.right && world.input.right_punch,
+	      "Standard strafe right preserves Right plus RP and uses negative local left");
+	dev.axis(rt, -32768);
+	dev.axis(lt, 32767);
+	auto left = steer(-32768, 0, 90);
+	check(left.active && near(left.left, 1) && near(left.forward, 0) && world.input.left && world.input.left_punch &&
+	      !world.input.right && !world.input.right_punch, "reversed strafe preserves Left plus LP without stale input");
+	dev.axis(lt, -32768);
+	auto diagonal = steer(-32768, 32767);
+	check(diagonal.active && near(diagonal.left, .7071f) && near(diagonal.forward, -.7071f) &&
+	      world.input.left && world.input.down, "diagonal magnitude clamps to one with digital direction unchanged");
+	steer(0, 0);
+	check(!steer(14000, 0).active && !world.input.right && near(steer(16384, 0).left, -.18f / .68f) &&
+	      steer(14000, 0).active && !steer(10000, 0).active && !world.input.right,
+	      "continuous travel follows the same entry and release thresholds as combat");
+	steer(0, 0);
+	pad.configure("split");
+	dev.button(rb, true);
+	check(steer(29000, 0).active && world.input.right && world.input.right_punch && !world.input.jump,
+	      "Split retains the right side punch on the bumper");
+	dev.button(rb, false);
+	dev.button(lb, true);
+	check(steer(-29000, 0).active && world.input.left && world.input.left_punch && !world.input.evade,
+	      "Split retains the opposite side punch on the other bumper");
+	dev.button(up, true);
+	auto dpad = tick();
+	check(!dpad.active && !dpad.block_stick && world.input.up && !world.input.left && world.input.left_punch,
+	      "D-pad takes the original command channel without adding propulsion");
+	dev.button(up, false);
+	check(tick().block_stick && !world.input.left && !world.input.up && world.input.left_punch &&
+	      steer(32000, 0).block_stick && !world.input.right, "a held or reversed stick cannot reclaim from D-pad until neutral");
+	dev.button(lb, false);
+	steer(0, 0);
+	steer(32000, 0);
+	game::Input desktop;
+	desktop.right = desktop.jump = true;
+	auto same = tick(0, desktop);
+	check(!same.active && same.block_stick && world.input.right && world.input.jump && tick().block_stick &&
+	      !world.input.right, "same-direction keyboard takeover prevents a ghost stick press on release");
+	desktop.left = desktop.up = true;
+	check(tick(0, desktop).block_stick && world.input.left && world.input.right && world.input.up && world.input.jump,
+	      "all simultaneous desktop directions and actions survive suppression");
+	steer(0, 0);
+	check(tap(l3).mode == Mode::Free, "L3 selects travel relative to the first displayed view");
+	auto ahead = steer(0, -32768, 90);
+	auto held = tick(-90);
+	check(ahead.active && near(ahead.left, -1) && near(ahead.forward, 0) && near(held.left, -1) &&
+	      near(held.forward, 0) && world.input.up && !world.input.right, "pan alone never redirects held travel or the move sector");
+	check(tap(r3).pin_toggle && near(tick(180).left, -1), "changing pin cannot rotate a held movement");
+	auto around = steer(32767, 0, -45);
+	check(near(around.left, 0) && near(around.forward, -1) && world.input.right && !world.input.down,
+	      "rolling the stick preserves the original view basis but changes the real command");
+	steer(0, 0);
+	check(near(steer(0, -32768, -90).left, 1) && world.input.up, "neutral permits a new left-facing camera basis");
+	steer(0, 0);
+	check(near(steer(0, -32768, 180).forward, -1) && world.input.up, "looking back keeps the original forward move command");
+	steer(0, 0);
+	auto bad = steer(0, -32768, std::numeric_limits<float>::quiet_NaN());
+	check(!bad.active && bad.block_stick && !world.input.up && !tick().active, "invalid initial basis fails closed until release");
+	steer(0, 0);
+	pad.configure("ls=lk,rs=rp");
+	dev.button(l3, true);
+	dev.button(r3, true);
+	auto remap = tick();
+	check(remap.l3_bound && remap.r3_bound && !remap.changed && !remap.pin_toggle &&
+	      world.input.left_kick && world.input.right_punch, "both click remaps preserve the actual combat chord");
+	dev.button(l3, false);
+	dev.button(r3, false);
+	tick();
+	pad.configure("");
+	steer(0, -32768);
+	++owner;
+	dev.button(r3, true);
+	auto replacement = tick();
+	check(replacement.cancel_pin && !replacement.pin_toggle && replacement.block_stick && !world.input.up &&
+	      !tick().active, "a new owner inherits neither camera pin nor held stick");
+	dev.button(r3, false);
+	steer(0, 0);
+	eligible = false;
+	auto outside = steer(32767, 0);
+	check(!outside.active && outside.cancel_pin && world.input.right && !tap(l3).changed,
+	      "outside Practice all ordinary fighter inputs pass unchanged");
+	eligible = true;
+	check(tick().block_stick && !world.input.right, "entering Practice never acts on a carried stick");
+	steer(0, 0);
+	auto page = std::make_shared<Page>();
+	page->name = "InGameMenu";
+	page->add("Resume", .2f);
+	app.current = page;
+	dev.button(r3, true);
+	auto paused = steer(-30000, 0);
+	check(!menu.trial_frame().ready && !paused.active && !paused.pin_toggle && paused.cancel_pin,
+	      "a real pause menu supplies no Practice frame");
+	app.current.reset();
+	check(!tick().pin_toggle && !tick().active && !world.input.left, "Resume consumes both a held pin click and a navigation stick");
+	dev.button(r3, false);
+	steer(0, 0);
+	check(steer(32767, 0).active, "fresh post-menu travel works");
+	focus(pad, false);
+	check(tick().cancel_pin && !menu.trial_frame().ready && !world.input.right, "focus loss clears the last accepted movement");
+	focus(pad, true);
+	check(!tick().active && !world.input.right, "held travel cannot rearm on focus gain");
+	steer(0, 0);
+	tick();
+	check(tap(l3).mode == Mode::Original && !steer(32767, 0).active && world.input.right, "cycle returns to the original turn");
+	steer(0, 0);
+	trial.configure(Mode::Flick);
+	pad.configure("pairs");
+	tick();
+	dev.axis(rx, 32767); dev.axis(lt, 32767);
+	auto flick = steer(0, -32768);
+	check(flick.mode == Mode::Flick && !flick.active && world.input.up && !world.input.right &&
+	      world.input.left_punch && world.input.right_punch && !world.input.left_kick && menu.look().x > .99f,
+	      "flick keeps ordinary steering and paired punches in the same sample");
+	dev.axis(lt, -32768);
+	dev.axis(rt, 32767);
+	dev.axis(rx, -32768);
+	check(!tick().active && world.input.up && world.input.left_kick && world.input.right_kick &&
+	      !world.input.left_punch && !world.input.right_punch && menu.look().x < -.99f,
+	      "flick reversal preserves a new paired kick and releases both punches");
+	dev.axis(rt, -32768);
+	steer(0, 0);
+	check(tap(l3).waiting && trial.mode() == Mode::Flick, "flick waits for recenter before switching");
+	dev.axis(rx, 0);
+	check(tick().mode == Mode::Look && tap(l3).mode == Mode::Strafe && tap(l3).mode == Mode::Free &&
+	      tap(l3).mode == Mode::Original && tap(l3).mode == Mode::Flick, "flick launch preserves all four prior choices");
+	pad.configure("pairs,ls=pp,rs=kk");
+	dev.button(l3, true);
+	dev.button(r3, true);
+	auto assigned = tick();
+	check(!assigned.changed && !assigned.pin_toggle && assigned.l3_bound && assigned.r3_bound &&
+	      world.input.left_punch && world.input.right_punch && world.input.left_kick && world.input.right_kick,
+	      "assigned stick clicks stay paired attacks in Flick");
+	dev.button(r3, false); dev.button(l3, false);
+	tick();
+	pad.configure("");
 }
 
 void setup_navigation(pad::Gamepad &pad, Device &dev) {
@@ -2462,6 +2671,7 @@ void run(const char *data) {
 	continuous_preview(pad, first);
 	glance_transition(pad, first);
 	glance_menu(pad, first);
+	practice_trial(pad, first);
 	camera_commands(pad, first);
 	if (data) moves(pad, first, data);
 	setup_navigation(pad, first);

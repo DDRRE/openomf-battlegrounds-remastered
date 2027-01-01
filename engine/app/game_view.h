@@ -19,6 +19,7 @@
 #include "particles_gl.h"
 #include "render.h"
 #include "fight_look.h"
+#include "practice_orbit.h"
 #include "projected_markers.h"
 #include "shadows.h"
 
@@ -90,6 +91,7 @@ public:
 	std::array<float, 16> drawn_vp{};  // the last draw's view-projection
 
 	FighterLook glance;
+	PracticeOrbit orbit;
 	render::ProjectedMarkers markers;
 	render::ArenaRenderer arena_r;
 	render::OverlayRenderer overlay;

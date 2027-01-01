@@ -441,7 +441,7 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 	                           viewed->actor->user_controlled && viewed->actor->spawned &&
 	                           !viewed->actor->autoplayed && (!world.session || !world.session->replaying) &&
 	                           !camera_override && !getenv("OPENBG_EYE");
-	if (!capture_camera && !player_camera) glance.reset();
+	if (!capture_camera && !player_camera) { glance.reset(); orbit.reset(); }
 	if (scene_cam) {
 		// The session's camera (the observer, BObserverCamera; the environment's cameras): its own
 		// lens, the field of view horizontal at 4:3 as the fight camera's.
@@ -479,9 +479,12 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 			// Keep the script-facing projection identical to an unmodified game.
 			auto original_f=f, original_up=up;
 			const auto *actor=viewed->actor;
-			glance.apply_view(ceye, f, up, proj[0], cam->handle, actor->handle,
+			orbit.apply(ceye,f,up,proj,cam->handle,actor->handle,actor->world().t,fighters,
+			            [this](const auto *o){ return shown(o); },arena_r,fr);
+			if (orbit.active()) glance.reset();
+			else glance.apply_view(ceye, f, up, proj[0], cam->handle, actor->handle,
 			                       actor->world().t, arena_r);
-			if (glance.moved()) {
+			if (glance.moved() || orbit.active()) {
 				float authored[16];
 				glu::look_view(authored,ct.t.data(),original_f.data(),original_up.data());
 				glu::mul(screen_vp.data(), proj, authored);
@@ -524,7 +527,7 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 	}
 	// CRenderer::ConvertFromWorldToScreen for the HUD: screen fractions (y up), view depth.
 	if (!capture_camera) {
-		if (!glance.moved()) memcpy(screen_vp.data(), vp, sizeof vp);
+		if (!glance.moved() && !orbit.active()) memcpy(screen_vp.data(), vp, sizeof vp);
 		markers.set_view(drawn_vp);
 		if (!player_camera) markers.clear();
 		screen_wide_k = int64_t(dw) * 3 > int64_t(dh) * 4 ? 4.0f * float(dh) / (3.0f * float(dw)) : 1.0f;
@@ -752,7 +755,9 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 				st.attachments.push_back(as);
 			}
 			if (auto paint = paint_colours(world, a)) fi->renderer.set_paint(*paint);
+			if (player_camera) orbit.begin(a->handle);
 			{ PERF_ZONE("draw.fighters"); fi->renderer.draw(vp, eye, body, st); }
+			if (player_camera) orbit.end();
 		}
 		render::set_transparent_sink(nullptr);
 		// The robots' shadows from this frame's poses (they project in the next frame's light passes).
@@ -804,7 +809,7 @@ void GameView::draw(int dw, int dh, int fr, bool fixed_step) {
 	}
 	render::draw_top_layer(top_layer, view);
 	if (!capture_camera) {
-		overlay.draw(world,dw,dh,player_camera && pad::Glance::moves_camera(glance.mode) ? &markers : nullptr);
+		overlay.draw(world,dw,dh,player_camera && (orbit.active() || pad::Glance::moves_camera(glance.mode)) ? &markers : nullptr);
 		markers.clear();
 	}
 }
