@@ -115,6 +115,30 @@ void test_instance_colour(game::World &w) {
 	check(changed && changed->eval(0) == std::array{0.25f, 0.5f, 1.f, 0.125f}, "instance colour keeps the authored alpha modulator through detachment");
 	check(!w.bound_colour(right, beam), "instance colour does not leak to a copy of the same data value");
 	check(beam.eval(0) == std::array{1.f, 1.f, 1.f, 0.25f}, "instance colour does not mutate the cached source");
+	mem.set<uint32_t>(args + 8, 0);
+	w.intrinsic(exec, 0, args);
+	const auto after_null = w.bound_colour(detached, beam);
+	check(changed && after_null && after_null->eval(0) == changed->eval(0),
+	      "a null RGBA value does not alter a previous override");
+
+	auto *wrong = w.create_child(left, "ColourCurve", "Value\\FLOAT");
+	wrong->file = file;
+	wrong->index = 8;
+	de::ColorValue wrong_colour;
+	wrong_colour.object = {file, 8};
+	mem.set<uint32_t>(args + 4, w.string("ColourCurve"));
+	mem.set<uint32_t>(args + 8, input);
+	w.intrinsic(exec, 0, args);
+	check(!w.bound_colour(left, wrong_colour), "SetRGBAValue ignores a child of another value type");
+	mem.set<uint32_t>(args + 4, w.string("AbsentColour"));
+	w.intrinsic(exec, 0, args);
+	auto *later = w.create_child(left, "AbsentColour", "Value\\RGBA");
+	later->file = file;
+	later->index = 9;
+	de::ColorValue later_colour;
+	later_colour.object = {file, 9};
+	check(!w.bound_colour(left, later_colour), "a missing RGBA child does not leave a stale override");
+
 	w.destroy(left);
 	check(!w.bound_colour(detached, beam), "instance colour is discarded with its holder");
 	w.destroy(detached);
